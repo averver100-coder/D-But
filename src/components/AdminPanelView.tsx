@@ -77,9 +77,32 @@ interface AdminPanelViewProps {
     distributionMode: DistributionMode;
     classSettings: ClassSettingRecord[];
   }) => Promise<void>;
+  onRefreshData?: () => Promise<void>;
+  refreshingData?: boolean;
 }
 
 type AdminSubTab = 'policy' | 'models' | 'chargers' | 'accounts' | 'backup' | 'audit';
+
+const ADMIN_SUBTAB_STORAGE_KEY = 'dibeoton_admin_subtab_v1';
+const VALID_ADMIN_SUBTABS: AdminSubTab[] = [
+  'policy',
+  'models',
+  'chargers',
+  'accounts',
+  'backup',
+  'audit',
+];
+
+function loadStoredAdminSubTab(): AdminSubTab {
+  if (typeof window === 'undefined' || !window.sessionStorage) return 'policy';
+  try {
+    const saved = window.sessionStorage.getItem(ADMIN_SUBTAB_STORAGE_KEY) as AdminSubTab | null;
+    if (saved && VALID_ADMIN_SUBTABS.includes(saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'policy';
+}
 
 const GAS_WEB_APP_URL =
   (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
@@ -128,8 +151,19 @@ export function AdminPanelView({
   onManualBackup,
   onUpdateConfig,
   onSaveDistributionPolicy,
+  onRefreshData,
+  refreshingData = false,
 }: AdminPanelViewProps) {
-  const [subTab, setSubTab] = useState<AdminSubTab>('policy');
+  const [subTab, setSubTab] = useState<AdminSubTab>(() => loadStoredAdminSubTab());
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    try {
+      window.sessionStorage.setItem(ADMIN_SUBTAB_STORAGE_KEY, subTab);
+    } catch {
+      // ignore storage errors
+    }
+  }, [subTab]);
 
   // Account Create / Edit Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -567,14 +601,30 @@ export function AdminPanelView({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenCsvModal}
-          className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
-        >
-          <Upload className="h-4 w-4" />
-          CSV 안전 일괄 업로드 (Diff)
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onRefreshData && (
+            <button
+              type="button"
+              disabled={refreshingData}
+              onClick={() => void onRefreshData()}
+              title="최신 데이터만 다시 불러오기 (로그인 유지)"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-slate-600 ${refreshingData ? 'animate-spin' : ''}`}
+              />
+              {refreshingData ? '새로고침 중...' : '새로고침'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenCsvModal}
+            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+          >
+            <Upload className="h-4 w-4" />
+            CSV 안전 일괄 업로드 (Diff)
+          </button>
+        </div>
       </div>
 
       {/* Top PIN Reset Requests Alert Card (visible immediately when viewing other tabs) */}

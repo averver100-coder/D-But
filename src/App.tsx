@@ -65,6 +65,83 @@ function getAllowedTabs(role: UserRole): NavTabDef[] {
   ];
 }
 
+const SESSION_STORAGE_KEY = 'dibeoton_auth_session_v1';
+const ACTIVE_TAB_STORAGE_KEY = 'dibeoton_active_tab_v1';
+export const ADMIN_SUBTAB_STORAGE_KEY = 'dibeoton_admin_subtab_v1';
+
+const VALID_ROLES: UserRole[] = ['TEACHER', 'TUTOR', 'ADMIN'];
+
+function loadStoredSession(): AuthSession | null {
+  if (typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthSession>;
+    const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+    const role = parsed?.role;
+    if (!name || !role || !VALID_ROLES.includes(role)) return null;
+    const grade =
+      typeof parsed.grade === 'number' && Number.isFinite(parsed.grade)
+        ? parsed.grade
+        : null;
+    const classNum =
+      typeof parsed.classNum === 'number' && Number.isFinite(parsed.classNum)
+        ? parsed.classNum
+        : null;
+    return { name, role, grade, classNum };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSession(nextSession: AuthSession): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    const safePayload: AuthSession = {
+      name: nextSession.name,
+      role: nextSession.role,
+      grade: nextSession.grade ?? null,
+      classNum: nextSession.classNum ?? null,
+    };
+    window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(safePayload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadStoredActiveTab(currentSession: AuthSession): ActiveTab {
+  const fallback = getDefaultTab(currentSession.role);
+  if (typeof window === 'undefined' || !window.sessionStorage) return fallback;
+  try {
+    const saved = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
+    if (!saved) return fallback;
+    const allowed = getAllowedTabs(currentSession.role);
+    return allowed.some((t) => t.id === saved) ? saved : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStoredActiveTab(tab: ActiveTab): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearStoredSessionState(): void {
+  if (typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    window.sessionStorage.removeItem(ADMIN_SUBTAB_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getDefaultTab(role: UserRole): ActiveTab {
   if (role === 'TEACHER') return 'my-class';
   if (role === 'TUTOR') return 'inspection';
@@ -96,14 +173,18 @@ async function copyToClipboard(text: string): Promise<void> {
 
 export default function App() {
   const [loginUsers, setLoginUsers] = useState<UserRecord[]>([]);
-  const [session, setSession] = useState<AuthSession | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession());
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    const restored = loadStoredSession();
+    return restored ? loadStoredActiveTab(restored) : 'dashboard';
+  });
   const [data, setData] = useState<AppDataSnapshot | null>(() =>
     gasApi.getCachedSnapshot()
   );
   const [loadingData, setLoadingData] = useState(false);
   const [syncingData, setSyncingData] = useState(false);
   const syncSeqRef = useRef(0);
+  const didInitialRestoreSyncRef = useRef(false);
 
   // Modals & Cross-View Navigation State
   const [adminModalOpen, setAdminModalOpen] = useState(false);
@@ -192,10 +273,56 @@ export default function App() {
     [showToast]
   );
 
+  // Persist active tab in sessionStorage when logged in
+  useEffect(() => {
+    if (!session) return;
+    saveStoredActiveTab(activeTab);
+  }, [session, activeTab]);
+
+  // On mount with a restored sessionStorage session, load/sync latest snapshot without showing login screen
+  useEffect(() => {
+    if (!session || didInitialRestoreSyncRef.current) return;
+    didInitialRestoreSyncRef.current = true;
+    const cached = gasApi.getCachedSnapshot();
+    void loadAppData(true, Boolean(cached));
+  }, [session, loadAppData]);
+
+  // Manual data-only refresh (keeps session & current tab intact, forces bootstrap call)
+  const handleRefreshData = useCallback(async () => {
+    const seq = ++syncSeqRef.current;
+    setSyncingData(true);
+    try {
+      const snapshot = await gasApi.fetchBootstrap(true);
+      if (syncSeqRef.current === seq) {
+        setData(snapshot);
+        showToast('success', '최신 데이터를 새로고침했습니다.');
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '데이터를 새로고침하지 못했습니다.'
+      );
+    } finally {
+      if (syncSeqRef.current === seq) {
+        setSyncingData(false);
+        setLoadingData(false);
+      }
+    }
+  }, [showToast]);
+
   const handleLoginSuccess = (nextSession: AuthSession) => {
-    // 1) login 응답 즉시 화면 전환 및 환영 토스트 표시
+    const defaultTab = getDefaultTab(nextSession.role);
+    // 1) sessionStorage 저장 + 즉시 화면 전환 및 환영 토스트 표시
+    didInitialRestoreSyncRef.current = true;
+    saveStoredSession(nextSession);
+    saveStoredActiveTab(defaultTab);
+    try {
+      window.sessionStorage.removeItem(ADMIN_SUBTAB_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setSession(nextSession);
-    setActiveTab(getDefaultTab(nextSession.role));
+    setActiveTab(defaultTab);
     showToast('success', `${getRoleKoreanLabel(nextSession)} 계정으로 로그인했습니다.`);
 
     // 2) 로컬 캐시가 있으면 즉시 렌더링하고, 사전 version 검증 완료 시 bootstrap 생략
@@ -214,6 +341,8 @@ export default function App() {
   };
 
   const resetSessionToLogin = (toastType: 'success' | 'info', message: string) => {
+    clearStoredSessionState();
+    didInitialRestoreSyncRef.current = false;
     setSession(null);
     setDetailTarget(null);
     setIpEditTarget(null);
@@ -974,6 +1103,8 @@ export default function App() {
               {safeActiveTab === 'admin' && session.role === 'ADMIN' && (
                 <AdminPanelView
                   data={data}
+                  onRefreshData={handleRefreshData}
+                  refreshingData={syncingData}
                   onUpsertUser={handleUpsertUser}
                   onResetPin={handleResetPin}
                   onToggleUserStatus={handleToggleUserStatus}
