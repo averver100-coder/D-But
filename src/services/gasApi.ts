@@ -110,6 +110,7 @@ function cloneSnapshotFromMock(): AppDataSnapshot {
     users: (mockDb.users ?? []).map(({ pin, ...rest }) => ({
       ...rest,
       hasPin: Boolean(pin && pin.trim().length > 0),
+      resetRequestedAt: rest.resetRequestedAt ?? '',
     })),
     students: (mockDb.students ?? []).map((s) => ({ ...s })),
     deviceModels: (mockDb.deviceModels ?? []).map((m) => ({
@@ -226,6 +227,7 @@ function normalizeUserRecord(u: UserRecord): UserRecord {
         : Number(rawClass),
     status: (String(u.status ?? 'ACTIVE').trim().toUpperCase() || 'ACTIVE') as UserStatus,
     hasPin: typeof u.hasPin === 'boolean' ? u.hasPin : true,
+    resetRequestedAt: String(u.resetRequestedAt ?? '').trim(),
   };
 }
 
@@ -401,6 +403,7 @@ export const gasApi = {
         .map(({ pin, ...rest }) => ({
           ...rest,
           hasPin: Boolean(pin && pin.trim().length > 0),
+          resetRequestedAt: rest.resetRequestedAt ?? '',
         }));
     }
     const res = await fetchWithTimeoutAndRetry<{ ok: boolean; users: UserRecord[]; error?: string }>(
@@ -504,6 +507,7 @@ export const gasApi = {
         throw new Error('이미 PIN 번호가 등록된 계정입니다.');
       }
       target.pin = cleanPin;
+      target.resetRequestedAt = '';
       target.updatedAt = new Date().toISOString();
       appendMockAudit(
         target.name,
@@ -606,6 +610,7 @@ export const gasApi = {
         throw new Error('현재 PIN 번호가 일치하지 않습니다.');
       }
       target.pin = cleanNew;
+      target.resetRequestedAt = '';
       target.updatedAt = new Date().toISOString();
       appendMockAudit(
         target.name,
@@ -627,6 +632,57 @@ export const gasApi = {
       currentPin: cleanCurrent,
       newPin: cleanNew,
     });
+  },
+
+  /**
+   * 로그인 화면: 원클릭 PIN 초기화 요청 등록 (관리자 승인 대기 상태로 기록, 실제 PIN은 변경하지 않음)
+   */
+  async requestPinReset(params: { name: string }): Promise<void> {
+    const cleanName = params.name.trim();
+    if (!cleanName) {
+      throw new Error('성함을 먼저 선택해 주세요.');
+    }
+
+    if (!GAS_API_URL) {
+      const target = mockDb.users.find(
+        (u) => u.name === cleanName && (u.role === 'TEACHER' || u.role === 'TUTOR')
+      );
+      if (!target) {
+        throw new Error('사전 등록된 계정을 찾을 수 없습니다.');
+      }
+      if (target.status === 'SUSPENDED') {
+        throw new Error('정지(비활성) 처리된 계정입니다.');
+      }
+      target.resetRequestedAt = new Date().toISOString();
+      appendMockAudit(
+        target.name,
+        target.role,
+        'PIN 초기화 요청',
+        `${target.name} 로그인 화면에서 PIN 초기화 요청`
+      );
+      bumpMockVersion();
+      verifiedServerVersion = null;
+      cachedVersion = null;
+      cachedSnapshot = null;
+      return;
+    }
+
+    const res = await fetchWithTimeoutAndRetry<{
+      ok: boolean;
+      error?: string;
+    }>(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'requestPinReset',
+        name: cleanName,
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(res.error || 'PIN 초기화 요청에 실패했습니다.');
+    }
+    verifiedServerVersion = null;
   },
 
   /**
@@ -1141,8 +1197,10 @@ export const gasApi = {
         existing.classNum = user.role === 'TEACHER' ? user.classNum : null;
         if (user.clearPin && user.role !== 'ADMIN') {
           existing.pin = '';
+          existing.resetRequestedAt = '';
         } else if (user.pin?.trim()) {
           existing.pin = user.pin.trim();
+          existing.resetRequestedAt = '';
         }
         if (user.status) existing.status = user.status;
         existing.updatedAt = now;
@@ -1163,6 +1221,7 @@ export const gasApi = {
           grade: user.role === 'TEACHER' ? user.grade : null,
           classNum: user.role === 'TEACHER' ? user.classNum : null,
           pin: initialPin,
+          resetRequestedAt: '',
           status: user.status || 'ACTIVE',
           updatedAt: now,
         });
@@ -1237,6 +1296,7 @@ export const gasApi = {
         throw new Error('PIN 번호는 숫자 4자리이거나 비워두어야 합니다.');
       }
       target.pin = cleanPin;
+      target.resetRequestedAt = '';
       target.updatedAt = new Date().toISOString();
       appendMockAudit(
         session.name,

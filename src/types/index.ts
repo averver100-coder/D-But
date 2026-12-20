@@ -8,6 +8,7 @@ export interface UserRecord {
   classNum: number | null;
   pin?: string;
   hasPin?: boolean;
+  resetRequestedAt?: string;
   status: UserStatus;
   updatedAt: string;
 }

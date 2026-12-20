@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Ban,
   BatteryCharging,
+  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,8 +19,10 @@ import {
   Info,
   KeyRound,
   Laptop,
+  Loader2,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -149,8 +152,9 @@ export function AdminPanelView({
   const [pinFormError, setPinFormError] = useState('');
   const [savingPin, setSavingPin] = useState(false);
 
-  // Toggle status loading
+  // Toggle status & PIN reset approval loading
   const [togglingName, setTogglingName] = useState<string | null>(null);
+  const [approvingResetName, setApprovingResetName] = useState<string | null>(null);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<UserRecord | null>(null);
@@ -176,6 +180,12 @@ export function AdminPanelView({
     const active = data.users.filter((u) => u.status !== 'SUSPENDED').length;
     const suspended = data.users.filter((u) => u.status === 'SUSPENDED').length;
     return { total: data.users.length, active, suspended };
+  }, [data.users]);
+
+  const resetRequestUsers = useMemo(() => {
+    return data.users
+      .filter((u) => u.role !== 'ADMIN' && Boolean(u.resetRequestedAt?.trim()))
+      .sort((a, b) => (b.resetRequestedAt || '').localeCompare(a.resetRequestedAt || ''));
   }, [data.users]);
 
   const chargerSummary = useMemo(() => {
@@ -388,6 +398,16 @@ export function AdminPanelView({
     }
   };
 
+  const handleApprovePinReset = async (u: UserRecord) => {
+    if (u.role === 'ADMIN' || approvingResetName) return;
+    setApprovingResetName(u.name);
+    try {
+      await onResetPin(u.name, '');
+    } finally {
+      setApprovingResetName(null);
+    }
+  };
+
   const handleToggleStatus = async (u: UserRecord) => {
     if (u.role === 'ADMIN') return;
     setTogglingName(u.name);
@@ -444,12 +464,108 @@ export function AdminPanelView({
     }
   };
 
+  const renderResetRequestsCard = (showGoToAccountsButton: boolean) => {
+    if (resetRequestUsers.length === 0) return null;
+    return (
+      <section
+        aria-label="PIN 초기화 요청 목록"
+        className="overflow-hidden rounded-2xl border border-amber-300 bg-amber-50/70 shadow-xs"
+      >
+        <div className="flex flex-col gap-2 border-b border-amber-200/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-amber-100 text-amber-800">
+              <BellRing className="h-4 w-4" />
+            </div>
+            <h2 className="text-sm font-bold text-amber-950">PIN 초기화 요청</h2>
+            <span className="inline-flex items-center rounded-full border border-red-200 bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white tabular-nums">
+              초기화 요청 {resetRequestUsers.length}건
+            </span>
+            <span className="text-xs text-amber-900/80">
+              초기화 완료 클릭 시 PIN이 미설정(빈값)으로 초기화되며 요청이 해제됩니다.
+            </span>
+          </div>
+          {showGoToAccountsButton && (
+            <button
+              type="button"
+              onClick={() => setSubTab('accounts')}
+              className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg border border-amber-300 bg-white px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100/60 whitespace-nowrap"
+            >
+              계정 · PIN 관리로 이동
+            </button>
+          )}
+        </div>
+
+        <ul className="divide-y divide-amber-200/70 bg-white/90">
+          {resetRequestUsers.map((u) => {
+            const isApproving = approvingResetName === u.name;
+            return (
+              <li
+                key={`reset-req-${u.name}`}
+                className="flex flex-col gap-2.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-sm font-bold text-slate-900">{u.name}</span>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      u.role === 'TEACHER'
+                        ? 'border-blue-200 bg-blue-50 text-blue-800'
+                        : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    }`}
+                  >
+                    {u.role === 'TEACHER'
+                      ? `${u.grade ?? '-'}학년 ${u.classNum ?? '-'}반 담임`
+                      : '디지털 튜터'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                    <Clock className="h-3 w-3" />
+                    요청 시각 {formatShortDate(u.resetRequestedAt || null)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={Boolean(approvingResetName)}
+                  onClick={() => handleApprovePinReset(u)}
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-amber-600 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {isApproving ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      초기화 처리 중...
+                    </>
+                  ) : (
+                    <>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      초기화 완료
+                    </>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-lg font-bold text-slate-900 whitespace-nowrap">
-          최고관리자 설정
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-lg font-bold text-slate-900 whitespace-nowrap">
+            최고관리자 설정
+          </h1>
+          {resetRequestUsers.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSubTab('accounts')}
+              className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-3 py-1 text-xs font-bold text-red-700 transition-colors hover:bg-red-100 tabular-nums whitespace-nowrap"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              초기화 요청 {resetRequestUsers.length}건
+            </button>
+          )}
+        </div>
 
         <button
           type="button"
@@ -460,6 +576,9 @@ export function AdminPanelView({
           CSV 안전 일괄 업로드 (Diff)
         </button>
       </div>
+
+      {/* Top PIN Reset Requests Alert Card (visible immediately when viewing other tabs) */}
+      {subTab !== 'accounts' && renderResetRequestsCard(true)}
 
       {/* Top 4 Slim Summary Cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -475,6 +594,11 @@ export function AdminPanelView({
               <span className="text-lg font-bold leading-tight text-slate-900 tabular-nums">
                 {accountSummary.active}명
               </span>
+              {resetRequestUsers.length > 0 && (
+                <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 tabular-nums">
+                  초기화 요청 {resetRequestUsers.length}건
+                </span>
+              )}
               {accountSummary.suspended > 0 && (
                 <span className="inline-flex items-center rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-red-700 tabular-nums">
                   정지 {accountSummary.suspended}명
@@ -584,6 +708,17 @@ export function AdminPanelView({
             >
               <Icon className="h-3.5 w-3.5" />
               {label}
+              {key === 'accounts' && resetRequestUsers.length > 0 && (
+                <span
+                  className={`ml-0.5 inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                    active
+                      ? 'bg-red-500 text-white'
+                      : 'bg-red-600 text-white'
+                  }`}
+                >
+                  초기화 요청 {resetRequestUsers.length}건
+                </span>
+              )}
             </button>
           );
         })}
@@ -619,16 +754,27 @@ export function AdminPanelView({
 
       {/* Sub-tab: Accounts & PIN Management */}
       {subTab === 'accounts' && (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="space-y-4">
+          {renderResetRequestsCard(false)}
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-200 bg-blue-50 text-blue-700">
                 <Users className="h-5 w-5" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-slate-900">
-                  계정 및 PIN 관리 ({accountSummary.total}명)
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">
+                    계정 및 PIN 관리 ({accountSummary.total}명)
+                  </h2>
+                  {resetRequestUsers.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700 tabular-nums">
+                      <BellRing className="h-3 w-3" />
+                      초기화 요청 {resetRequestUsers.length}건
+                    </span>
+                  )}
+                </div>
                 <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                   활성 {accountSummary.active}명 · 정지 {accountSummary.suspended}명 — 정지된 계정은 로그인 화면에서 즉시 차단됩니다.
                 </p>
@@ -731,6 +877,15 @@ export function AdminPanelView({
                               미설정
                             </span>
                           )}
+                          {u.role !== 'ADMIN' && Boolean(u.resetRequestedAt?.trim()) && (
+                            <span
+                              title={`PIN 초기화 요청 시각: ${formatShortDate(u.resetRequestedAt || null)}`}
+                              className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700"
+                            >
+                              <BellRing className="h-3 w-3" />
+                              초기화 요청
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -799,6 +954,7 @@ export function AdminPanelView({
                 })}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       )}

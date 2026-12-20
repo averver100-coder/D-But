@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
+  HelpCircle,
   KeyRound,
   Loader2,
   Lock,
@@ -57,6 +59,10 @@ export function LoginView({
   const [changePinError, setChangePinError] = useState('');
   const [changePinSuccess, setChangePinSuccess] = useState('');
   const [changingPin, setChangingPin] = useState(false);
+
+  // One-click PIN reset request state (Step 2B)
+  const [requestingPinReset, setRequestingPinReset] = useState(false);
+  const [resetRequestDoneOpen, setResetRequestDoneOpen] = useState(false);
 
   const isSubmittingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -144,15 +150,38 @@ export function LoginView({
     return () => window.clearTimeout(id);
   }, [selectedUser]);
 
-  // Escape closes PIN change modal
+  // Escape closes modals
   useEffect(() => {
-    if (!changePinOpen) return;
+    if (!changePinOpen && !resetRequestDoneOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setChangePinOpen(false);
+      if (e.key === 'Escape') {
+        if (resetRequestDoneOpen) {
+          setResetRequestDoneOpen(false);
+        } else if (changePinOpen) {
+          setChangePinOpen(false);
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [changePinOpen]);
+  }, [changePinOpen, resetRequestDoneOpen]);
+
+  const handleRequestPinReset = async () => {
+    if (!selectedUser || requestingPinReset || isSubmittingRef.current) return;
+    setRequestingPinReset(true);
+    setError('');
+    try {
+      await gasApi.requestPinReset({ name: selectedUser.name });
+      setResetRequestDoneOpen(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'PIN 초기화 요청 처리 중 오류가 발생했습니다.';
+      setError(msg);
+      onNotify?.('error', msg);
+    } finally {
+      setRequestingPinReset(false);
+    }
+  };
 
   const triggerShake = () => {
     setShaking(false);
@@ -888,6 +917,27 @@ export function LoginView({
                 개인 PIN 번호 변경
               </button>
             </div>
+
+            <div className="mt-2 flex justify-center">
+              <button
+                type="button"
+                onClick={handleRequestPinReset}
+                disabled={isSubmitting || requestingPinReset}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-800/60 hover:text-sky-300 disabled:opacity-50"
+              >
+                {requestingPinReset ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    초기화 요청 중...
+                  </>
+                ) : (
+                  <>
+                    <HelpCircle className="h-3.5 w-3.5" />
+                    PIN을 잊으셨나요? 초기화 요청
+                  </>
+                )}
+              </button>
+            </div>
           </form>
         )}
 
@@ -1085,6 +1135,41 @@ export function LoginView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* One-Click PIN Reset Request Completion Popup */}
+      {resetRequestDoneOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+          onClick={() => setResetRequestDoneOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pin-reset-done-title"
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-slate-800 bg-[#0f172a] p-6 text-center text-slate-100 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-emerald-400/30 bg-emerald-500/15 text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+            <h2 id="pin-reset-done-title" className="sr-only">
+              PIN 번호 초기화 요청 완료
+            </h2>
+            <p className="mt-4 break-keep text-sm leading-relaxed text-slate-200">
+              PIN 번호 초기화 요청이 완료되었습니다. 초기화 승인이 완료되면 메신저로 초기화 완료 메시지를 보내드립니다.
+            </p>
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={() => setResetRequestDoneOpen(false)}
+                className="h-10 w-full rounded-xl bg-amber-400 px-4 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-300"
+              >
+                확인
+              </button>
+            </div>
           </div>
         </div>
       )}

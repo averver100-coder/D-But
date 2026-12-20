@@ -12,7 +12,7 @@
  */
 
 const SHEET_SCHEMAS = {
-  Users: ['name', 'role', 'grade', 'classNum', 'pin', 'status', 'updatedAt'],
+  Users: ['name', 'role', 'grade', 'classNum', 'pin', 'status', 'updatedAt', 'resetRequestedAt'],
   Students: ['studentId', 'grade', 'classNum', 'studentNo', 'name', 'status', 'note', 'statusUpdatedAt'],
   DeviceModels: [
     'id',
@@ -118,7 +118,7 @@ function initSheets() {
   // 기본 최고관리자 계정이 없을 경우 초기 계정 생성 (배포 후 반드시 PIN 변경 권장)
   const usersSheet = ss.getSheetByName('Users');
   if (usersSheet.getLastRow() <= 1) {
-    usersSheet.appendRow(['정보부장', 'ADMIN', '', '', '9999', 'ACTIVE', new Date().toISOString()]);
+    usersSheet.appendRow(['정보부장', 'ADMIN', '', '', '9999', 'ACTIVE', new Date().toISOString(), '']);
   }
 }
 
@@ -213,6 +213,10 @@ function doPost(e) {
 
     if (action === 'registerPin') {
       return jsonResponse_(handleRegisterPin_(payload));
+    }
+
+    if (action === 'requestPinReset') {
+      return jsonResponse_(handleRequestPinReset_(payload));
     }
 
     if (action === 'changeOwnPin') {
@@ -391,6 +395,9 @@ function handleRegisterPin_(payload) {
 
       sheet.getRange(r + 1, idxMap.pin + 1).setNumberFormat('@');
       rows[r][idxMap.pin] = pin;
+      if (idxMap.resetRequestedAt !== undefined) {
+        rows[r][idxMap.resetRequestedAt] = '';
+      }
       if (idxMap.updatedAt !== undefined) {
         rows[r][idxMap.updatedAt] = now;
       }
@@ -407,6 +414,36 @@ function handleRegisterPin_(payload) {
           classNum: rows[r][idxMap.classNum] === '' ? null : Number(rows[r][idxMap.classNum]),
         },
       };
+    }
+  }
+
+  return { ok: false, error: '사전 등록된 계정을 찾을 수 없습니다.' };
+}
+
+function handleRequestPinReset_(payload) {
+  const name = String(payload.name || '').trim();
+  if (!name) {
+    return { ok: false, error: '성함을 먼저 선택해 주세요.' };
+  }
+
+  const sheet = getSheet_('Users');
+  const ensured = ensureSheetColumn_(sheet, 'resetRequestedAt');
+  const rows = ensured.rows;
+  const idxMap = ensured.idx;
+  const now = new Date().toISOString();
+
+  for (let r = 1; r < rows.length; r++) {
+    const rowName = String(rows[r][idxMap.name] || '').trim();
+    const rowRole = String(rows[r][idxMap.role] || '').trim().toUpperCase();
+    if (rowName === name && (rowRole === 'TEACHER' || rowRole === 'TUTOR')) {
+      if (idxMap.status !== undefined && String(rows[r][idxMap.status] || 'ACTIVE').trim().toUpperCase() === 'SUSPENDED') {
+        return { ok: false, error: '정지(비활성) 처리된 계정입니다.' };
+      }
+      rows[r][idxMap.resetRequestedAt] = now;
+      sheet.getRange(r + 1, 1, 1, rows[0].length).setValues([rows[r]]);
+      appendAuditLog_(rowName, rowRole, 'PIN 초기화 요청', rowName + ' 로그인 화면에서 PIN 초기화 요청');
+      bumpDataVersion_();
+      return { ok: true, result: { requested: rowName, resetRequestedAt: now } };
     }
   }
 
@@ -441,6 +478,9 @@ function handleChangeOwnPin_(payload) {
         return { ok: false, error: '현재 PIN 번호가 일치하지 않습니다.' };
       }
       rows[r][idxMap.pin] = newPin;
+      if (idxMap.resetRequestedAt !== undefined) {
+        rows[r][idxMap.resetRequestedAt] = '';
+      }
       if (idxMap.updatedAt !== undefined) {
         rows[r][idxMap.updatedAt] = now;
       }
@@ -799,9 +839,11 @@ function handleUpsertUser_(payload, authUser) {
       if (user.clearPin === true && nextRole !== 'ADMIN') {
         sheet.getRange(r + 1, idx.pin + 1).setNumberFormat('@');
         rows[r][idx.pin] = '';
+        if (idx.resetRequestedAt !== undefined) rows[r][idx.resetRequestedAt] = '';
       } else if (user.pin !== undefined && String(user.pin).trim() !== '') {
         sheet.getRange(r + 1, idx.pin + 1).setNumberFormat('@');
         rows[r][idx.pin] = String(user.pin).trim();
+        if (idx.resetRequestedAt !== undefined) rows[r][idx.resetRequestedAt] = '';
       }
       if (idx.status !== undefined && user.status) rows[r][idx.status] = String(user.status);
       rows[r][idx.updatedAt] = now;
@@ -821,15 +863,16 @@ function handleUpsertUser_(payload, authUser) {
   if (idx.pin !== undefined) {
     sheet.getRange(nextRow, idx.pin + 1).setNumberFormat('@');
   }
-  sheet.appendRow([
-    cleanName,
-    user.role,
-    user.role === 'TEACHER' ? user.grade || '' : '',
-    user.role === 'TEACHER' ? user.classNum || '' : '',
-    initialPin,
-    String(user.status || 'ACTIVE'),
-    now,
-  ]);
+  const newUserRow = new Array(rows[0].length).fill('');
+  if (idx.name !== undefined) newUserRow[idx.name] = cleanName;
+  if (idx.role !== undefined) newUserRow[idx.role] = user.role;
+  if (idx.grade !== undefined) newUserRow[idx.grade] = user.role === 'TEACHER' ? user.grade || '' : '';
+  if (idx.classNum !== undefined) newUserRow[idx.classNum] = user.role === 'TEACHER' ? user.classNum || '' : '';
+  if (idx.pin !== undefined) newUserRow[idx.pin] = initialPin;
+  if (idx.status !== undefined) newUserRow[idx.status] = String(user.status || 'ACTIVE');
+  if (idx.updatedAt !== undefined) newUserRow[idx.updatedAt] = now;
+  if (idx.resetRequestedAt !== undefined) newUserRow[idx.resetRequestedAt] = '';
+  sheet.appendRow(newUserRow);
   appendAuditLog_(
     authUser.name,
     authUser.role,
@@ -886,6 +929,9 @@ function handleResetUserPin_(payload, authUser) {
       }
       sheet.getRange(r + 1, idx.pin + 1).setNumberFormat('@');
       rows[r][idx.pin] = newPin;
+      if (idx.resetRequestedAt !== undefined) {
+        rows[r][idx.resetRequestedAt] = '';
+      }
       rows[r][idx.updatedAt] = new Date().toISOString();
       sheet.getRange(r + 1, 1, 1, rows[0].length).setValues([rows[r]]);
       appendAuditLog_(
@@ -1454,6 +1500,18 @@ function buildHeaderIndex_(headers) {
   return map;
 }
 
+function ensureSheetColumn_(sheet, colName) {
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const idx = buildHeaderIndex_(headers);
+  if (idx[colName] === undefined) {
+    const newColIndex = headers.length + 1;
+    sheet.getRange(1, newColIndex).setValue(colName).setFontWeight('bold');
+  }
+  const rows = sheet.getDataRange().getValues();
+  return { rows: rows, idx: buildHeaderIndex_(rows[0]) };
+}
+
 function deviceToRow_(d) {
   return [
     d.deviceId || '',
@@ -1486,6 +1544,7 @@ function stripPin_(u) {
     grade: u.grade === '' ? null : Number(u.grade),
     classNum: u.classNum === '' ? null : Number(u.classNum),
     hasPin: rawPin.length > 0,
+    resetRequestedAt: String(u.resetRequestedAt || '').trim(),
     status: String(u.status || 'ACTIVE').trim().toUpperCase(),
     updatedAt: String(u.updatedAt || ''),
   };
