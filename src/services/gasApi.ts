@@ -107,7 +107,10 @@ let mockDb: MockDatabaseState = createInitialMockState();
 
 function cloneSnapshotFromMock(): AppDataSnapshot {
   return normalizeSnapshot({
-    users: (mockDb.users ?? []).map(({ pin: _pin, ...rest }) => ({ ...rest })),
+    users: (mockDb.users ?? []).map(({ pin, ...rest }) => ({
+      ...rest,
+      hasPin: Boolean(pin && pin.trim().length > 0),
+    })),
     students: (mockDb.students ?? []).map((s) => ({ ...s })),
     deviceModels: (mockDb.deviceModels ?? []).map((m) => ({
       ...m,
@@ -197,8 +200,37 @@ async function fetchWithTimeoutAndRetry<T>(
     : new Error('네트워크 요청에 실패했습니다.');
 }
 
+function normalizeUserRole(raw: unknown): UserRole {
+  const s = String(raw ?? '').trim().toUpperCase();
+  if (s === 'ADMIN' || s === '최고관리자' || s === '관리자') return 'ADMIN';
+  if (s === 'TUTOR' || s === '튜터' || s === '디지털튜터' || s === '디지털 튜터') return 'TUTOR';
+  if (s === 'TEACHER' || s === '담임' || s === '담임선생님') return 'TEACHER';
+  return s as UserRole;
+}
+
+function normalizeUserRecord(u: UserRecord): UserRecord {
+  const role = normalizeUserRole(u.role);
+  const rawGrade = u.grade as unknown;
+  const rawClass = u.classNum as unknown;
+  return {
+    ...u,
+    name: String(u.name ?? '').trim(),
+    role,
+    grade:
+      rawGrade === null || rawGrade === undefined || String(rawGrade).trim() === ''
+        ? null
+        : Number(rawGrade),
+    classNum:
+      rawClass === null || rawClass === undefined || String(rawClass).trim() === ''
+        ? null
+        : Number(rawClass),
+    status: (String(u.status ?? 'ACTIVE').trim().toUpperCase() || 'ACTIVE') as UserStatus,
+    hasPin: typeof u.hasPin === 'boolean' ? u.hasPin : true,
+  };
+}
+
 function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
-  const users = Array.isArray(raw.users) ? raw.users : [];
+  const users = Array.isArray(raw.users) ? raw.users.map(normalizeUserRecord) : [];
   const devices = Array.isArray(raw.devices) ? raw.devices : [];
   const config: ConfigMap = {
     dataVersion: raw.config?.dataVersion ?? raw.dataVersion ?? '',
@@ -366,13 +398,16 @@ export const gasApi = {
     if (!GAS_API_URL) {
       return mockDb.users
         .filter((u) => u.role === 'TEACHER' || u.role === 'TUTOR')
-        .map(({ pin: _pin, ...rest }) => ({ ...rest }));
+        .map(({ pin, ...rest }) => ({
+          ...rest,
+          hasPin: Boolean(pin && pin.trim().length > 0),
+        }));
     }
     const res = await fetchWithTimeoutAndRetry<{ ok: boolean; users: UserRecord[]; error?: string }>(
       `${GAS_API_URL}?action=loginUsers`
     );
     if (!res.ok) throw new Error(res.error || '사용자 목록 조회 실패');
-    return res.users;
+    return (res.users ?? []).map(normalizeUserRecord);
   },
 
   /**
@@ -435,6 +470,105 @@ export const gasApi = {
       throw new Error(res.error || '로그인에 실패했습니다.');
     }
     return res.session;
+  },
+
+  /**
+   * 최초 로그인 사용자 개인 PIN 4자리 등록 및 즉시 세션 확정
+   */
+  async registerPin(params: {
+    name: string;
+    pin: string;
+    fallbackUser?: UserRecord;
+  }): Promise<AuthSession> {
+    const cleanName = params.name.trim();
+    const cleanPin = params.pin.trim();
+
+    if (!cleanName) {
+      throw new Error('사용자 이름을 확인할 수 없습니다.');
+    }
+    if (!/^\d{4}$/.test(cleanPin)) {
+      throw new Error('PIN 번호는 숫자 4자리로 입력해 주세요.');
+    }
+
+    if (!GAS_API_URL) {
+      const target = mockDb.users.find(
+        (u) => u.name === cleanName && (u.role === 'TEACHER' || u.role === 'TUTOR')
+      );
+      if (!target) {
+        throw new Error('사전 등록된 계정을 찾을 수 없습니다.');
+      }
+      if (target.status === 'SUSPENDED') {
+        throw new Error('정지(비활성) 처리된 계정입니다.');
+      }
+      if (target.pin && target.pin.trim().length > 0) {
+        throw new Error('이미 PIN 번호가 등록된 계정입니다.');
+      }
+      target.pin = cleanPin;
+      target.updatedAt = new Date().toISOString();
+      appendMockAudit(
+        target.name,
+        target.role,
+        '최초 PIN 등록',
+        `${target.name} 본인 최초 PIN 4자리 등록`
+      );
+      bumpMockVersion();
+      verifiedServerVersion = null;
+      cachedVersion = null;
+      cachedSnapshot = null;
+      return {
+        name: target.name,
+        role: target.role,
+        grade: target.grade,
+        classNum: target.classNum,
+      };
+    }
+
+    const res = await fetchWithTimeoutAndRetry<{
+      ok: boolean;
+      session?: AuthSession;
+      user?: Partial<UserRecord>;
+      data?: AppDataSnapshot;
+      error?: string;
+    }>(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'registerPin',
+        name: cleanName,
+        pin: cleanPin,
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(res.error || '최초 PIN 등록에 실패했습니다.');
+    }
+
+    if (res.data) {
+      persistSnapshotCache(res.data);
+    } else {
+      verifiedServerVersion = null;
+    }
+
+    if (res.session) {
+      return res.session;
+    }
+    if (res.user && res.user.name && res.user.role) {
+      return {
+        name: res.user.name,
+        role: res.user.role,
+        grade: res.user.grade ?? null,
+        classNum: res.user.classNum ?? null,
+      };
+    }
+    if (params.fallbackUser) {
+      return {
+        name: params.fallbackUser.name,
+        role: params.fallbackUser.role,
+        grade: params.fallbackUser.grade,
+        classNum: params.fallbackUser.classNum,
+      };
+    }
+    throw new Error('등록 후 사용자 세션 정보를 확인할 수 없습니다.');
   },
 
   /**
@@ -986,6 +1120,7 @@ export const gasApi = {
       grade: number | null;
       classNum: number | null;
       pin?: string;
+      clearPin?: boolean;
       status?: UserStatus;
     }
   ): Promise<AppDataSnapshot> {
@@ -1004,25 +1139,30 @@ export const gasApi = {
         existing.role = user.role;
         existing.grade = user.role === 'TEACHER' ? user.grade : null;
         existing.classNum = user.role === 'TEACHER' ? user.classNum : null;
-        if (user.pin?.trim()) existing.pin = user.pin.trim();
+        if (user.clearPin && user.role !== 'ADMIN') {
+          existing.pin = '';
+        } else if (user.pin?.trim()) {
+          existing.pin = user.pin.trim();
+        }
         if (user.status) existing.status = user.status;
         existing.updatedAt = now;
         appendMockAudit(
           session.name,
           session.role,
           '계정 정보 수정',
-          `${existing.name} (${existing.role}${existing.grade ? `, ${existing.grade}-${existing.classNum}` : ''})`
+          `${existing.name} (${existing.role}${existing.grade ? `, ${existing.grade}-${existing.classNum}` : ''}${user.clearPin ? ', PIN 미설정 전환' : ''})`
         );
       } else {
         if (mockDb.users.some((u) => u.name === cleanName)) {
           throw new Error(`이미 등록된 이름입니다: ${cleanName}`);
         }
+        const initialPin = user.pin?.trim() || '';
         mockDb.users.push({
           name: cleanName,
           role: user.role,
           grade: user.role === 'TEACHER' ? user.grade : null,
           classNum: user.role === 'TEACHER' ? user.classNum : null,
-          pin: user.pin?.trim() || '0000',
+          pin: initialPin,
           status: user.status || 'ACTIVE',
           updatedAt: now,
         });
@@ -1030,7 +1170,7 @@ export const gasApi = {
           session.name,
           session.role,
           '계정 추가',
-          `${cleanName} (${user.role})`
+          `${cleanName} (${user.role}${initialPin ? '' : ', PIN 미설정'})`
         );
       }
       bumpMockVersion();
@@ -1086,16 +1226,25 @@ export const gasApi = {
     targetName: string,
     newPin: string
   ): Promise<AppDataSnapshot> {
+    const cleanPin = newPin.trim();
     if (!GAS_API_URL) {
       const target = mockDb.users.find((u) => u.name === targetName);
       if (!target) throw new Error('계정을 찾을 수 없습니다.');
-      target.pin = newPin.trim();
+      if (target.role === 'ADMIN' && !/^\d{6}$/.test(cleanPin)) {
+        throw new Error('최고관리자 PIN은 숫자 6자리로 설정해야 합니다.');
+      }
+      if (target.role !== 'ADMIN' && cleanPin !== '' && !/^\d{4}$/.test(cleanPin)) {
+        throw new Error('PIN 번호는 숫자 4자리이거나 비워두어야 합니다.');
+      }
+      target.pin = cleanPin;
       target.updatedAt = new Date().toISOString();
       appendMockAudit(
         session.name,
         session.role,
         'PIN 초기화',
-        `${targetName} 계정 PIN 재설정 완료`
+        cleanPin
+          ? `${targetName} 계정 PIN 재설정 완료`
+          : `${targetName} 계정 PIN 미설정(최초 등록 전환)`
       );
       bumpMockVersion();
       return this.fetchBootstrap(true);
@@ -1106,7 +1255,7 @@ export const gasApi = {
       actor: session.name,
       role: session.role,
       targetName,
-      newPin,
+      newPin: cleanPin,
     });
     return res.data ?? this.fetchBootstrap(true);
   },

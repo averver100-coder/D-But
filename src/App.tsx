@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, LogOut, Users } from 'lucide-react';
+import { ArrowLeftRight, Loader2, LogOut, Users } from 'lucide-react';
 import {
   ActiveTab,
   AppDataSnapshot,
@@ -120,7 +120,7 @@ export default function App() {
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const showToast = useCallback((type: 'success' | 'error', text: string) => {
+  const showToast = useCallback((type: 'success' | 'error' | 'info', text: string) => {
     const id = Date.now();
     setToast({ id, type, text });
     window.setTimeout(() => {
@@ -129,20 +129,22 @@ export default function App() {
   }, []);
 
   // Load public teacher/tutor list for PIN login screen
-  const refreshLoginUsers = useCallback(async () => {
+  const refreshLoginUsers = useCallback(async (): Promise<UserRecord[]> => {
     try {
       const list = await gasApi.getPublicLoginUsers();
       setLoginUsers(list);
+      return list;
     } catch (err) {
       showToast(
         'error',
         err instanceof Error ? err.message : '로그인 사용자 목록을 불러오지 못했습니다.'
       );
+      return [];
     }
   }, [showToast]);
 
   useEffect(() => {
-    refreshLoginUsers();
+    void refreshLoginUsers();
   }, [refreshLoginUsers]);
 
   // Background precheck (?action=version) & conditional bootstrap prefetch on login screen mount
@@ -211,7 +213,7 @@ export default function App() {
     void loadAppData(false, Boolean(cached));
   };
 
-  const handleLogout = () => {
+  const resetSessionToLogin = (toastType: 'success' | 'info', message: string) => {
     setSession(null);
     setDetailTarget(null);
     setIpEditTarget(null);
@@ -219,8 +221,16 @@ export default function App() {
     setSwapTarget(null);
     setCsvModalOpen(false);
     setStudentRosterOpen(false);
-    refreshLoginUsers();
-    showToast('success', '로그아웃되었습니다.');
+    void refreshLoginUsers();
+    showToast(toastType, message);
+  };
+
+  const handleLogout = () => {
+    resetSessionToLogin('success', '로그아웃되었습니다.');
+  };
+
+  const handleSwitchAccount = () => {
+    resetSessionToLogin('info', '다른 성함을 선택할 수 있도록 로그인 화면으로 이동했습니다.');
   };
 
   // School-wide common Wi-Fi from Config
@@ -437,12 +447,13 @@ export default function App() {
     grade: number | null;
     classNum: number | null;
     pin?: string;
+    clearPin?: boolean;
   }) => {
     if (!session) return;
     try {
       const snap = await gasApi.upsertUser(session, user);
       setData(snap);
-      refreshLoginUsers();
+      void refreshLoginUsers();
       showToast('success', `${user.name} 계정이 저장되었습니다.`);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '계정 저장 실패');
@@ -455,7 +466,13 @@ export default function App() {
     try {
       const snap = await gasApi.resetUserPin(session, targetName, newPin);
       setData(snap);
-      showToast('success', `${targetName} 계정의 PIN이 재설정되었습니다.`);
+      void refreshLoginUsers();
+      showToast(
+        'success',
+        newPin.trim()
+          ? `${targetName} 계정의 PIN이 재설정되었습니다.`
+          : `${targetName} 계정의 PIN이 미설정(최초 로그인 등록) 상태로 초기화되었습니다.`
+      );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'PIN 초기화 실패');
       throw err;
@@ -752,12 +769,23 @@ export default function App() {
               )}
             </nav>
 
-            {/* Zone 3: Single primary action (Logout when signed in) + conditional PWA install */}
-            <div className="flex shrink-0 items-center gap-2">
+            {/* Zone 3: PWA install + Account Switch + Profile/Logout */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <PWAInstallButton />
               <button
                 type="button"
+                onClick={handleSwitchAccount}
+                title="계정 전환 (성함 다시 선택)"
+                aria-label="계정 전환 (성함 다시 선택)"
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold text-indigo-800 transition-colors hover:bg-indigo-100 whitespace-nowrap shrink-0"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                <span>계정 전환</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleLogout}
+                title="로그아웃"
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
               >
                 <span className="max-w-[80px] truncate sm:max-w-[140px]">{getRoleKoreanLabel(session)}</span>
@@ -784,7 +812,12 @@ export default function App() {
 
       {/* Main Content */}
       {!session ? (
-        <LoginView loginUsers={loginUsers} onLoginSuccess={handleLoginSuccess} />
+        <LoginView
+          loginUsers={loginUsers}
+          onLoginSuccess={handleLoginSuccess}
+          onRefreshLoginUsers={refreshLoginUsers}
+          onNotify={showToast}
+        />
       ) : (
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {/* Mobile/Tablet Non-Sticky Tab Strip */}

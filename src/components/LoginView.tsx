@@ -10,6 +10,7 @@ import {
   Loader2,
   Lock,
   Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { AuthSession, UserRecord } from '../types';
@@ -21,21 +22,33 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface LoginViewProps {
   loginUsers: UserRecord[];
   onLoginSuccess: (session: AuthSession) => void;
+  onRefreshLoginUsers?: () => Promise<UserRecord[]>;
+  onNotify?: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
-export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
+export function LoginView({
+  loginUsers,
+  onLoginSuccess,
+  onRefreshLoginUsers,
+  onNotify,
+}: LoginViewProps) {
   const [selectedUser, setSelectedUser] = useState<UserRecord | null>(null);
   const [query, setQuery] = useState('');
   const [showDropdown, setShowDropdown] = useState(false);
 
+  // Branch B (Existing user login) PIN state
   const [pin, setPin] = useState('');
+  // Branch A (First-time PIN registration) 2-step PIN states
+  const [registerPin, setRegisterPin] = useState('');
+  const [registerPinConfirm, setRegisterPinConfirm] = useState('');
+
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
   const [showTestPins, setShowTestPins] = useState(false);
 
-  // Personal PIN change modal (Step 2)
+  // Personal PIN change modal (Step 2B)
   const [changePinOpen, setChangePinOpen] = useState(false);
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
@@ -48,7 +61,11 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
   const isSubmittingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
+  const registerPinInputRef = useRef<HTMLInputElement>(null);
+  const registerPinConfirmInputRef = useRef<HTMLInputElement>(null);
   const dropdownWrapperRef = useRef<HTMLDivElement>(null);
+
+  const isFirstTimeRegistration = Boolean(selectedUser && selectedUser.hasPin === false);
 
   const sortedUsers = useMemo(() => {
     const roleOrder = (r: UserRecord['role']) => (r === 'TEACHER' ? 0 : 1);
@@ -71,16 +88,30 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     if (!q) return sortedUsers;
     return sortedUsers.filter((u) => {
       if (matchKoreanName(u.name, q)) return true;
-      if (u.role === 'TEACHER' && u.grade && u.classNum) {
-        return (
-          `${u.grade}-${u.classNum}`.includes(q) ||
-          `${u.grade}학년 ${u.classNum}반`.includes(q) ||
-          `${u.grade}학년`.includes(q) ||
-          '담임'.includes(q)
-        );
+      if (u.role === 'TEACHER') {
+        const gradeClass =
+          u.grade != null && u.classNum != null ? `${u.grade}-${u.classNum}` : '';
+        const teacherKeywords = [
+          gradeClass,
+          u.grade != null && u.classNum != null ? `${u.grade}학년 ${u.classNum}반` : '',
+          u.grade != null ? `${u.grade}학년` : '',
+          u.classNum != null ? `${u.classNum}반` : '',
+          gradeClass ? `${gradeClass} ${u.name}` : '',
+          '담임선생님',
+          'teacher',
+        ].filter(Boolean);
+        return teacherKeywords.some((kw) => matchKoreanName(kw, q));
       }
       if (u.role === 'TUTOR') {
-        return '튜터'.includes(q) || '디지털'.includes(q);
+        const tutorKeywords = [
+          '튜터',
+          '디지털',
+          '디지털튜터',
+          `디지털튜터 ${u.name}`,
+          `튜터 ${u.name}`,
+          'tutor',
+        ];
+        return tutorKeywords.some((kw) => matchKoreanName(kw, q));
       }
       return false;
     });
@@ -100,14 +131,17 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
-  // Auto-focus PIN field when entering Step 2
+  // Auto-focus appropriate PIN field when entering Step 2 or switching between Branch A and B
   useEffect(() => {
-    if (selectedUser) {
-      const id = window.setTimeout(() => {
+    if (!selectedUser) return;
+    const id = window.setTimeout(() => {
+      if (selectedUser.hasPin === false) {
+        registerPinInputRef.current?.focus();
+      } else {
         pinInputRef.current?.focus();
-      }, 40);
-      return () => window.clearTimeout(id);
-    }
+      }
+    }, 40);
+    return () => window.clearTimeout(id);
   }, [selectedUser]);
 
   // Escape closes PIN change modal
@@ -138,6 +172,8 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     setQuery(user.name);
     setShowDropdown(false);
     setPin('');
+    setRegisterPin('');
+    setRegisterPinConfirm('');
     setShowPin(false);
     setError('');
     setChangePinSuccess('');
@@ -146,13 +182,18 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
   const handleResetToStep1 = () => {
     if (isSubmittingRef.current) return;
     setSelectedUser(null);
+    setQuery('');
+    setShowDropdown(false);
     setPin('');
+    setRegisterPin('');
+    setRegisterPinConfirm('');
     setShowPin(false);
     setError('');
     setChangePinSuccess('');
     window.setTimeout(() => searchInputRef.current?.focus(), 40);
   };
 
+  // Branch B: Existing user 4-digit auto-login
   const attemptLogin = async (pinCandidate: string) => {
     if (!selectedUser || isSubmittingRef.current) return;
 
@@ -194,6 +235,98 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     }
   };
 
+  // Branch A: First-time PIN registration (2-step confirmation + concurrency fallback)
+  const attemptRegisterPin = async (firstPinCandidate: string, confirmPinCandidate: string) => {
+    if (!selectedUser || isSubmittingRef.current) return;
+
+    const cleanFirst = firstPinCandidate.trim();
+    const cleanConfirm = confirmPinCandidate.trim();
+
+    if (cleanFirst.length !== 4) {
+      setError('사용할 PIN 번호 4자리를 먼저 입력해 주세요.');
+      triggerShake();
+      registerPinInputRef.current?.focus();
+      return;
+    }
+
+    if (cleanConfirm.length !== 4) {
+      setError('확인을 위해 PIN 번호 4자리를 한 번 더 입력해 주세요.');
+      triggerShake();
+      registerPinConfirmInputRef.current?.focus();
+      return;
+    }
+
+    if (cleanFirst !== cleanConfirm) {
+      setError('PIN 번호가 일치하지 않습니다. 다시 입력해 주세요.');
+      setRegisterPin('');
+      setRegisterPinConfirm('');
+      triggerShake();
+      window.setTimeout(() => {
+        registerPinInputRef.current?.focus();
+      }, 40);
+      return;
+    }
+
+    if (selectedUser.status === 'SUSPENDED') {
+      setError('정지(비활성) 처리된 계정입니다.');
+      triggerShake();
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    setError('');
+
+    try {
+      const session = await gasApi.registerPin({
+        name: selectedUser.name,
+        pin: cleanFirst,
+        fallbackUser: selectedUser,
+      });
+      onLoginSuccess(session);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'PIN 등록 중 오류가 발생했습니다.';
+
+      // Concurrency / stale-cache defense: PIN was already registered by another session
+      if (message.includes('이미 PIN') || message.includes('이미 등록')) {
+        onNotify?.('info', '이미 등록된 계정입니다. 로그인 화면으로 이동합니다.');
+        setRegisterPin('');
+        setRegisterPinConfirm('');
+        setPin('');
+        setError('');
+
+        let nextUser: UserRecord = { ...selectedUser, hasPin: true };
+        if (onRefreshLoginUsers) {
+          try {
+            const refreshed = await onRefreshLoginUsers();
+            const matched = refreshed.find(
+              (u) => u.name === selectedUser.name && u.role === selectedUser.role
+            );
+            if (matched) {
+              nextUser = { ...matched, hasPin: true };
+            }
+          } catch {
+            // Keep forced hasPin: true fallback
+          }
+        }
+        setSelectedUser(nextUser);
+        return;
+      }
+
+      setError(message);
+      setRegisterPin('');
+      setRegisterPinConfirm('');
+      triggerShake();
+      window.setTimeout(() => {
+        registerPinInputRef.current?.focus();
+      }, 40);
+    } finally {
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
   const handlePinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (isSubmittingRef.current) return;
     const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
@@ -204,9 +337,39 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     }
   };
 
+  const handleRegisterPinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isSubmittingRef.current) return;
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+    setRegisterPin(digits);
+    if (error) setError('');
+    if (digits.length === 4) {
+      if (registerPinConfirm.length === 4) {
+        void attemptRegisterPin(digits, registerPinConfirm);
+      } else {
+        window.setTimeout(() => {
+          registerPinConfirmInputRef.current?.focus();
+        }, 10);
+      }
+    }
+  };
+
+  const handleRegisterPinConfirmChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isSubmittingRef.current) return;
+    const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+    setRegisterPinConfirm(digits);
+    if (error) setError('');
+    if (digits.length === 4) {
+      void attemptRegisterPin(registerPin, digits);
+    }
+  };
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    void attemptLogin(pin);
+    if (isFirstTimeRegistration) {
+      void attemptRegisterPin(registerPin, registerPinConfirm);
+    } else {
+      void attemptLogin(pin);
+    }
   };
 
   const openChangePinModal = () => {
@@ -256,14 +419,24 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
     }
   };
 
-  const roleHonorificTitle = selectedUser
-    ? selectedUser.role === 'TEACHER'
+  const step2Title = selectedUser
+    ? isFirstTimeRegistration
+      ? selectedUser.role === 'TEACHER'
+        ? `${selectedUser.name} 선생님 최초 등록`
+        : selectedUser.name.trim() === '튜터'
+        ? '디지털 튜터 최초 등록'
+        : `${selectedUser.name} 튜터 최초 등록`
+      : selectedUser.role === 'TEACHER'
       ? `${selectedUser.name} 선생님 확인`
       : '디지털 튜터 확인'
     : '';
 
   const step2Instruction = selectedUser
-    ? selectedUser.role === 'TEACHER'
+    ? isFirstTimeRegistration
+      ? selectedUser.role === 'TEACHER'
+        ? `담당 학급(${selectedUser.grade ?? '-'}-${selectedUser.classNum ?? '-'}) 확정 및 앞으로 사용할 개인 PIN 4자리를 설정해 주세요.`
+        : '디지털 튜터 역할 확정 및 앞으로 사용할 개인 PIN 4자리를 설정해 주세요.'
+      : selectedUser.role === 'TEACHER'
       ? '내 반 디벗 현황 진입을 위해 개인 PIN 4자리를 입력해 주세요.'
       : '튜터 점검 진입을 위해 개인 PIN 4자리를 입력해 주세요.'
     : '';
@@ -286,15 +459,25 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
       </div>
 
       {/* Center Dark Slate Navy Login Card */}
-      <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5 shadow-2xl shadow-black/50 sm:p-7">
-        {/* Top Rounded Gold Lock Badge */}
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-amber-400/30 bg-amber-500/15 text-amber-400">
-          <Lock className="h-5 w-5" />
+      <div className="w-full max-w-md rounded-2xl border border-slate-800/90 bg-[#0f172a] p-5 shadow-2xl shadow-black/50 sm:p-6">
+        {/* Top Rounded Badge */}
+        <div
+          className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full border ${
+            isFirstTimeRegistration
+              ? 'border-sky-400/30 bg-sky-500/15 text-sky-300'
+              : 'border-amber-400/30 bg-amber-500/15 text-amber-400'
+          }`}
+        >
+          {isFirstTimeRegistration ? (
+            <Sparkles className="h-5 w-5" />
+          ) : (
+            <Lock className="h-5 w-5" />
+          )}
         </div>
 
         {!selectedUser ? (
           /* ================= STEP 1: Name / Chosung Selection ================= */
-          <div className="mt-5">
+          <div className="mt-4">
             <div className="text-center">
               <h1 className="text-xl font-bold tracking-tight text-white">
                 사용자 본인 확인
@@ -306,7 +489,7 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
               </p>
             </div>
 
-            <div ref={dropdownWrapperRef} className="relative mt-6">
+            <div ref={dropdownWrapperRef} className="relative mt-5">
               <label
                 htmlFor="login-user-search"
                 className="block text-xs font-semibold text-slate-300"
@@ -322,18 +505,21 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   autoComplete="off"
                   spellCheck={false}
                   value={query}
-                  onFocus={() => setShowDropdown(true)}
+                  onFocus={() => {
+                    if (query.trim().length > 0) setShowDropdown(true);
+                  }}
                   onChange={(e) => {
-                    setQuery(e.target.value);
-                    setShowDropdown(true);
+                    const nextVal = e.target.value;
+                    setQuery(nextVal);
+                    setShowDropdown(nextVal.trim().length > 0);
                     if (error) setError('');
                   }}
-                  placeholder="예: 김민수, ㄱㅁㅅ, 1-1, 한도윤"
+                  placeholder="예: 장미경, ㅈㅁㄱ, 1-1, 튜터"
                   className="h-12 w-full rounded-xl border border-slate-700 bg-[#080f1e] pr-4 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                 />
               </div>
 
-              {showDropdown && (
+              {showDropdown && query.trim().length > 0 && (
                 <div className="absolute z-30 mt-2 max-h-60 w-full overflow-y-auto rounded-xl border border-slate-700 bg-[#0b1324] py-1.5 shadow-2xl">
                   {filteredUsers.length === 0 ? (
                     <p className="px-4 py-3 text-xs text-slate-400">
@@ -342,33 +528,56 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   ) : (
                     filteredUsers.map((u) => {
                       const isSuspended = u.status === 'SUSPENDED';
-                      const roleMeta =
+                      const isUnregistered = !isSuspended && u.hasPin === false;
+                      const classBadge =
                         u.role === 'TEACHER'
-                          ? `${u.grade}학년 ${u.classNum}반 담임`
-                          : '디지털 튜터';
+                          ? `${u.grade ?? '-'}-${u.classNum ?? '-'}`
+                          : '튜터';
                       return (
                         <button
                           key={`${u.role}-${u.name}`}
                           type="button"
                           onClick={() => handleSelectUser(u)}
-                          className={`flex min-h-[46px] w-full items-center justify-between px-4 py-2.5 text-left text-sm transition-colors ${
+                          className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm transition-colors ${
                             isSuspended
                               ? 'text-slate-500 hover:bg-slate-800/40'
                               : 'text-slate-100 hover:bg-slate-800/80'
                           }`}
                         >
-                          <span className="flex items-center gap-2">
-                            <span className={isSuspended ? 'line-through' : 'font-semibold'}>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`truncate ${
+                                isSuspended ? 'line-through' : 'font-semibold'
+                              }`}
+                            >
                               {u.name}
                             </span>
+                            <span
+                              className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${
+                                u.role === 'TEACHER'
+                                  ? 'border-slate-700 bg-slate-800/90 font-mono text-slate-300 tabular-nums'
+                                  : 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                              }`}
+                            >
+                              {classBadge}
+                            </span>
                             {isSuspended && (
-                              <span className="text-xs font-semibold text-red-400">
+                              <span className="shrink-0 text-xs font-semibold text-red-400">
                                 정지됨
                               </span>
                             )}
                           </span>
-                          <span className="text-xs text-slate-400 tabular-nums">
-                            {roleMeta}
+
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {isUnregistered ? (
+                              <span className="inline-flex items-center rounded-md border border-sky-400/30 bg-sky-400/10 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                                최초 등록
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-500">
+                                {u.role === 'TEACHER' ? '담임' : '디지털 튜터'}
+                              </span>
+                            )}
                           </span>
                         </button>
                       );
@@ -381,53 +590,190 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
             {error && (
               <p
                 role="alert"
-                className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-300"
+                className="mt-3.5 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-300"
+              >
+                {error}
+              </p>
+            )}
+          </div>
+        ) : isFirstTimeRegistration ? (
+          /* ================= STEP 2A: First-Time PIN Registration (2-Step Confirm) ================= */
+          <form onSubmit={handleFormSubmit} className="mt-5" autoComplete="off">
+            <div className="text-center">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-400/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                최초 로그인 설정
+              </div>
+              <h1 className="mt-2 text-xl font-bold tracking-tight text-white">
+                {step2Title}
+              </h1>
+              <p className="mt-2 break-keep text-xs leading-relaxed text-slate-300 sm:text-sm">
+                {step2Instruction}
+              </p>
+            </div>
+
+            {/* Prominent Identity Confirmation Banner */}
+            <div className="mt-4 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-3 text-center">
+              <p className="break-keep text-sm font-bold text-amber-100">
+                <span className="text-amber-300">
+                  {selectedUser.role === 'TEACHER'
+                    ? `[${selectedUser.grade ?? '-'}-${selectedUser.classNum ?? '-'} ${selectedUser.name} 선생님]`
+                    : selectedUser.name.trim() === '튜터'
+                    ? '[디지털 튜터]'
+                    : `[디지털 튜터 ${selectedUser.name}]`}
+                </span>{' '}
+                본인이 맞으신가요?
+              </p>
+              <button
+                type="button"
+                onClick={handleResetToStep1}
+                disabled={isSubmitting}
+                className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-sky-300 underline decoration-sky-400/60 underline-offset-4 transition-colors hover:text-sky-200 disabled:opacity-50"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                아니요, 다른 이름 선택
+              </button>
+            </div>
+
+            {/* 2-Step PIN Setup Inputs with Shake Effect */}
+            <div className={`mt-4 space-y-3 ${shaking ? 'animate-pin-shake' : ''}`}>
+              <div>
+                <label
+                  htmlFor="register-pin-first"
+                  className="mb-1.5 block text-xs font-semibold text-slate-300"
+                >
+                  사용할 PIN 4자리 입력
+                </label>
+                <div
+                  className={`relative flex items-center rounded-xl border bg-[#080f1e] transition-colors ${
+                    error
+                      ? 'border-red-500/80 ring-1 ring-red-500/30'
+                      : 'border-slate-700 focus-within:border-sky-400'
+                  }`}
+                >
+                  <KeyRound className="pointer-events-none ml-3.5 h-4 w-4 shrink-0 text-slate-400" />
+                  <input
+                    ref={registerPinInputRef}
+                    id="register-pin-first"
+                    name="dibeot_register_pin_first"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    maxLength={4}
+                    value={registerPin}
+                    onChange={handleRegisterPinChange}
+                    disabled={isSubmitting}
+                    placeholder="숫자 4자리"
+                    className={`h-12 w-full bg-transparent px-3 text-center font-mono text-xl font-semibold tracking-[0.45em] text-white placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:outline-none disabled:opacity-60 ${
+                      showPin ? '' : 'pin-masked'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPin((prev) => !prev);
+                      registerPinInputRef.current?.focus();
+                    }}
+                    aria-label={showPin ? 'PIN 숨기기' : 'PIN 보기'}
+                    className="mr-2 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
+                  >
+                    {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="register-pin-confirm"
+                  className="mb-1.5 block text-xs font-semibold text-slate-300"
+                >
+                  PIN 번호 한 번 더 입력 (확인)
+                </label>
+                <div
+                  className={`relative flex items-center rounded-xl border bg-[#080f1e] transition-colors ${
+                    error
+                      ? 'border-red-500/80 ring-1 ring-red-500/30'
+                      : 'border-slate-700 focus-within:border-sky-400'
+                  }`}
+                >
+                  <KeyRound className="pointer-events-none ml-3.5 h-4 w-4 shrink-0 text-slate-400" />
+                  <input
+                    ref={registerPinConfirmInputRef}
+                    id="register-pin-confirm"
+                    name="dibeot_register_pin_confirm"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    maxLength={4}
+                    value={registerPinConfirm}
+                    onChange={handleRegisterPinConfirmChange}
+                    disabled={isSubmitting}
+                    placeholder="동일한 PIN 4자리 다시 입력"
+                    className={`h-12 w-full bg-transparent px-3 pr-11 text-center font-mono text-xl font-semibold tracking-[0.45em] text-white placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:outline-none disabled:opacity-60 ${
+                      showPin ? '' : 'pin-masked'
+                    }`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-center text-xs font-medium text-red-300"
               >
                 {error}
               </p>
             )}
 
-            {/* Quick Click List for Faster Mobile/Desktop Pick */}
-            {sortedUsers.length > 0 && (
-              <div className="mt-5 border-t border-slate-800/80 pt-4">
-                <p className="mb-2.5 text-xs font-medium text-slate-400">
-                  빠른 선택
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {sortedUsers.slice(0, 6).map((u) => {
-                    const isSuspended = u.status === 'SUSPENDED';
-                    return (
-                      <button
-                        key={`quick-${u.role}-${u.name}`}
-                        type="button"
-                        onClick={() => handleSelectUser(u)}
-                        className={`flex min-h-[42px] items-center justify-between rounded-lg border px-3 text-xs transition-colors ${
-                          isSuspended
-                            ? 'border-slate-800 bg-slate-900/40 text-slate-500'
-                            : 'border-slate-800 bg-[#0b1324] text-slate-200 hover:border-amber-400/50 hover:bg-slate-800/80'
-                        }`}
-                      >
-                        <span className={`font-semibold ${isSuspended ? 'line-through' : ''}`}>
-                          {u.name}
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                          {u.role === 'TEACHER'
-                            ? `${u.grade}-${u.classNum}`
-                            : '튜터'}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-400 px-4 text-sm font-bold text-slate-950 transition-colors hover:bg-sky-300 disabled:opacity-70"
+            >
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  PIN 등록 중...
+                </>
+              ) : (
+                <>
+                  PIN 등록하고 시작하기
+                  <ArrowRight className="h-4 w-4" />
+                </>
+              )}
+            </button>
+
+            <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-4 text-xs">
+              <button
+                type="button"
+                onClick={handleResetToStep1}
+                disabled={isSubmitting}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2 text-slate-400 transition-colors hover:bg-slate-800/70 hover:text-white disabled:opacity-50 whitespace-nowrap"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                성함 다시 입력
+              </button>
+              <span className="text-[11px] text-slate-500">
+                확인 입력 완료 시 자동 등록
+              </span>
+            </div>
+          </form>
         ) : (
-          /* ================= STEP 2: 4-Digit Auto-Submit PIN Screen ================= */
+          /* ================= STEP 2B: Existing User 4-Digit Auto-Submit PIN Screen ================= */
           <form onSubmit={handleFormSubmit} className="mt-5" autoComplete="off">
             <div className="text-center">
               <h1 className="text-xl font-bold tracking-tight text-white">
-                {roleHonorificTitle}
+                {step2Title}
               </h1>
               <p className="mt-1 text-xs font-medium text-amber-400/90 tabular-nums">
                 {selectedUser.role === 'TEACHER'
@@ -520,7 +866,7 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
               )}
             </button>
 
-            {/* Bottom Step 2 Navigation: Left Back / Right Personal PIN Change */}
+            {/* Bottom Step 2B Navigation: Left Back / Right Personal PIN Change */}
             <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-800/80 pt-4 text-xs">
               <button
                 type="button"
@@ -566,7 +912,8 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   <span className="font-semibold text-white">담임:</span>{' '}
                   김민수(<span className="font-mono text-amber-300">1111</span>) · 이지현(
                   <span className="font-mono text-amber-300">1212</span>) · 박성훈(
-                  <span className="font-mono text-amber-300">2121</span>) · 정태호(
+                  <span className="font-mono text-amber-300">2121</span>) · 최유진(
+                  <span className="text-sky-300">최초 등록</span>) · 정태호(
                   <span className="font-mono text-amber-300">3131</span>)
                 </div>
                 <div>
@@ -638,6 +985,8 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   type="text"
                   inputMode="numeric"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   spellCheck={false}
                   data-lpignore="true"
                   data-1p-ignore="true"
@@ -662,6 +1011,8 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   type="text"
                   inputMode="numeric"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   spellCheck={false}
                   data-lpignore="true"
                   data-1p-ignore="true"
@@ -685,6 +1036,8 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
                   type="text"
                   inputMode="numeric"
                   autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
                   spellCheck={false}
                   data-lpignore="true"
                   data-1p-ignore="true"

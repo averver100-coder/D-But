@@ -31,7 +31,7 @@ export function createInitialMockState(): MockDatabaseState {
     { name: '김민수', role: 'TEACHER', grade: 1, classNum: 1, pin: '1111', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
     { name: '이지현', role: 'TEACHER', grade: 1, classNum: 2, pin: '1212', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
     { name: '박성훈', role: 'TEACHER', grade: 2, classNum: 1, pin: '2121', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
-    { name: '최유진', role: 'TEACHER', grade: 2, classNum: 2, pin: '2222', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
+    { name: '최유진', role: 'TEACHER', grade: 2, classNum: 2, pin: '', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
     { name: '정태호', role: 'TEACHER', grade: 3, classNum: 1, pin: '3131', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
     { name: '윤서아', role: 'TEACHER', grade: 3, classNum: 2, pin: '3232', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },
     { name: '한도윤', role: 'TUTOR', grade: null, classNum: null, pin: '5555', status: 'ACTIVE', updatedAt: '2026-03-02T08:30:00Z' },

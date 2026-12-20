@@ -7,6 +7,7 @@ export interface UserRecord {
   grade: number | null;
   classNum: number | null;
   pin?: string;
+  hasPin?: boolean;
   status: UserStatus;
   updatedAt: string;
 }

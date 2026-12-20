@@ -11,6 +11,8 @@ import {
   Copy,
   Crown,
   DatabaseBackup,
+  Eye,
+  EyeOff,
   FileClock,
   FolderOpen,
   Info,
@@ -53,6 +55,7 @@ interface AdminPanelViewProps {
     grade: number | null;
     classNum: number | null;
     pin?: string;
+    clearPin?: boolean;
   }) => Promise<void>;
   onResetPin: (targetName: string, newPin: string) => Promise<void>;
   onToggleUserStatus: (targetName: string) => Promise<void>;
@@ -128,17 +131,21 @@ export function AdminPanelView({
   // Account Create / Edit Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [editingOriginalName, setEditingOriginalName] = useState<string | null>(null);
+  const [editingUserHasPin, setEditingUserHasPin] = useState(false);
   const [accName, setAccName] = useState('');
   const [accRole, setAccRole] = useState<UserRole>('TEACHER');
   const [accGrade, setAccGrade] = useState('1');
   const [accClass, setAccClass] = useState('1');
   const [accPin, setAccPin] = useState('');
+  const [clearPinOnEdit, setClearPinOnEdit] = useState(false);
+  const [showAccPin, setShowAccPin] = useState(false);
   const [accountFormError, setAccountFormError] = useState('');
   const [savingAccount, setSavingAccount] = useState(false);
 
   // PIN change / reset modal
   const [pinTarget, setPinTarget] = useState<UserRecord | null>(null);
   const [newPinValue, setNewPinValue] = useState('');
+  const [showResetPin, setShowResetPin] = useState(false);
   const [pinFormError, setPinFormError] = useState('');
   const [savingPin, setSavingPin] = useState(false);
 
@@ -263,22 +270,28 @@ export function AdminPanelView({
 
   const openCreateAccountModal = () => {
     setEditingOriginalName(null);
+    setEditingUserHasPin(false);
     setAccName('');
     setAccRole('TEACHER');
     setAccGrade('1');
     setAccClass('1');
     setAccPin('');
+    setClearPinOnEdit(false);
+    setShowAccPin(false);
     setAccountFormError('');
     setAccountModalOpen(true);
   };
 
   const openEditAccountModal = (u: UserRecord) => {
     setEditingOriginalName(u.name);
+    setEditingUserHasPin(u.hasPin !== false);
     setAccName(u.name);
     setAccRole(u.role);
     setAccGrade(String(u.grade ?? 1));
     setAccClass(String(u.classNum ?? 1));
     setAccPin('');
+    setClearPinOnEdit(false);
+    setShowAccPin(false);
     setAccountFormError('');
     setAccountModalOpen(true);
   };
@@ -298,11 +311,15 @@ export function AdminPanelView({
     const pinRegex = new RegExp(`^\\d{${requiredPinLength}}$`);
 
     if (!editingOriginalName) {
-      if (!pinRegex.test(cleanPin)) {
-        setAccountFormError(`PIN 번호는 숫자 ${requiredPinLength}자리로 입력해 주세요.`);
+      if (accRole === 'ADMIN' && !pinRegex.test(cleanPin)) {
+        setAccountFormError(`최고관리자 PIN 번호는 숫자 ${requiredPinLength}자리로 입력해 주세요.`);
         return;
       }
-    } else if (cleanPin && !pinRegex.test(cleanPin)) {
+      if (accRole !== 'ADMIN' && cleanPin && !pinRegex.test(cleanPin)) {
+        setAccountFormError('PIN 번호는 숫자 4자리로 입력하거나 비워두어 주세요.');
+        return;
+      }
+    } else if (!clearPinOnEdit && cleanPin && !pinRegex.test(cleanPin)) {
       setAccountFormError(`PIN 번호를 변경하려면 숫자 ${requiredPinLength}자리로 입력해 주세요.`);
       return;
     }
@@ -315,7 +332,8 @@ export function AdminPanelView({
         role: accRole,
         grade: accRole === 'TEACHER' ? Number(accGrade) : null,
         classNum: accRole === 'TEACHER' ? Number(accClass) : null,
-        pin: cleanPin || undefined,
+        pin: clearPinOnEdit ? '' : cleanPin || undefined,
+        clearPin: editingOriginalName && accRole !== 'ADMIN' ? clearPinOnEdit : undefined,
       });
       setAccountModalOpen(false);
     } catch (err) {
@@ -328,6 +346,7 @@ export function AdminPanelView({
   const openPinResetModal = (u: UserRecord) => {
     setPinTarget(u);
     setNewPinValue('');
+    setShowResetPin(false);
     setPinFormError('');
   };
 
@@ -349,6 +368,21 @@ export function AdminPanelView({
       setNewPinValue('');
     } catch (err) {
       setPinFormError(err instanceof Error ? err.message : 'PIN 변경에 실패했습니다.');
+    } finally {
+      setSavingPin(false);
+    }
+  };
+
+  const handleClearPinToUnset = async () => {
+    if (!pinTarget || pinTarget.role === 'ADMIN') return;
+    setSavingPin(true);
+    setPinFormError('');
+    try {
+      await onResetPin(pinTarget.name, '');
+      setPinTarget(null);
+      setNewPinValue('');
+    } catch (err) {
+      setPinFormError(err instanceof Error ? err.message : 'PIN 초기화에 실패했습니다.');
     } finally {
       setSavingPin(false);
     }
@@ -676,17 +710,28 @@ export function AdminPanelView({
                       </td>
 
                       <td className="px-4 py-3.5 whitespace-nowrap">
-                        {isSuspended ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700">
-                            <Ban className="h-3 w-3" />
-                            정지됨
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
-                            <CheckCircle2 className="h-3 w-3" />
-                            활성
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5">
+                          {isSuspended ? (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-semibold text-red-700">
+                              <Ban className="h-3 w-3" />
+                              정지됨
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              활성
+                            </span>
+                          )}
+                          {u.hasPin === false && (
+                            <span
+                              title="최초 로그인 시 본인이 직접 4자리 PIN을 설정합니다."
+                              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              미설정
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="px-4 py-3.5 font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">
@@ -1194,8 +1239,8 @@ export function AdminPanelView({
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
                   {editingOriginalName
-                    ? '성명, 역할, 담당 학급 정보를 수정합니다.'
-                    : '이름, 역할, 담당 학급 및 4자리 PIN을 입력해 등록합니다.'}
+                    ? '성명, 역할, 담당 학급 및 PIN 설정을 수정합니다.'
+                    : 'PIN을 비워두고 등록하면 최초 로그인 시 사용자가 직접 4자리 PIN을 설정합니다.'}
                 </p>
               </div>
               <button
@@ -1271,27 +1316,65 @@ export function AdminPanelView({
               <div>
                 <label className="block text-xs font-medium text-slate-700">
                   {editingOriginalName
-                    ? `PIN 번호 (${accRole === 'ADMIN' ? 6 : 4}자리, 비워두면 기존 PIN 유지)`
-                    : `PIN 번호 (숫자 ${accRole === 'ADMIN' ? 6 : 4}자리)`}
+                    ? accRole === 'ADMIN'
+                      ? 'PIN 번호 (6자리, 비워두면 기존 PIN 유지)'
+                      : editingUserHasPin
+                      ? 'PIN 번호 (선택 · 비워두면 기존 PIN 유지)'
+                      : 'PIN 번호 (현재 미설정 · 비워두면 최초 로그인 시 본인 등록)'
+                    : 'PIN 번호 (선택 · 비워두면 최초 로그인 시 본인 등록)'}
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={accRole === 'ADMIN' ? 6 : 4}
-                  required={!editingOriginalName}
-                  value={accPin}
-                  onChange={(e) =>
-                    setAccPin(
-                      e.target.value.replace(/\D/g, '').slice(0, accRole === 'ADMIN' ? 6 : 4)
-                    )
-                  }
-                  placeholder={
-                    accRole === 'ADMIN'
-                      ? '숫자 6자리 (예: 123456)'
-                      : '숫자 4자리 (예: 1234)'
-                  }
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm tracking-[0.2em] text-slate-900 placeholder:font-sans placeholder:tracking-normal focus:border-blue-600 focus:outline-none"
-                />
+                <div className="relative mt-1.5 flex items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    maxLength={accRole === 'ADMIN' ? 6 : 4}
+                    disabled={clearPinOnEdit}
+                    value={accPin}
+                    onChange={(e) =>
+                      setAccPin(
+                        e.target.value.replace(/\D/g, '').slice(0, accRole === 'ADMIN' ? 6 : 4)
+                      )
+                    }
+                    placeholder={
+                      accRole === 'ADMIN'
+                        ? '숫자 6자리 (예: 123456)'
+                        : clearPinOnEdit
+                        ? '저장 시 PIN 미설정(최초 등록)으로 전환됩니다'
+                        : '비워두면 최초 로그인 시 본인 등록 (숫자 4자리)'
+                    }
+                    className={`h-10 w-full rounded-lg border border-slate-300 pr-10 pl-3 font-mono text-sm tracking-[0.2em] text-slate-900 placeholder:font-sans placeholder:text-xs placeholder:tracking-normal focus:border-blue-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 ${
+                      showAccPin ? '' : 'pin-masked'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAccPin((v) => !v)}
+                    aria-label={showAccPin ? 'PIN 숨기기' : 'PIN 보기'}
+                    className="absolute right-2 flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    {showAccPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+                {editingOriginalName && accRole !== 'ADMIN' && editingUserHasPin && (
+                  <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={clearPinOnEdit}
+                      onChange={(e) => {
+                        setClearPinOnEdit(e.target.checked);
+                        if (e.target.checked) setAccPin('');
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>PIN 비우기 (미설정으로 전환 · 다음 로그인 시 본인 재등록)</span>
+                  </label>
+                )}
               </div>
 
               {accountFormError && (
@@ -1354,47 +1437,79 @@ export function AdminPanelView({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleConfirmPinReset} className="mt-4 space-y-4">
+            <form onSubmit={handleConfirmPinReset} className="mt-4 space-y-4" autoComplete="off">
               <div>
                 <label className="block text-xs font-medium text-slate-700">
                   새 PIN (숫자 {pinTarget.role === 'ADMIN' ? 6 : 4}자리)
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  required
-                  maxLength={pinTarget.role === 'ADMIN' ? 6 : 4}
-                  autoFocus
-                  value={newPinValue}
-                  onChange={(e) => {
-                    const maxLen = pinTarget.role === 'ADMIN' ? 6 : 4;
-                    setNewPinValue(e.target.value.replace(/\D/g, '').slice(0, maxLen));
-                    setPinFormError('');
-                  }}
-                  placeholder={pinTarget.role === 'ADMIN' ? '예: 123456' : '예: 1234'}
-                  className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 px-3.5 font-mono text-base tracking-[0.25em] text-slate-900 placeholder:font-sans placeholder:text-sm placeholder:tracking-normal focus:border-blue-600 focus:outline-none"
-                />
+                <div className="relative mt-1.5 flex items-center">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    required
+                    maxLength={pinTarget.role === 'ADMIN' ? 6 : 4}
+                    autoFocus
+                    value={newPinValue}
+                    onChange={(e) => {
+                      const maxLen = pinTarget.role === 'ADMIN' ? 6 : 4;
+                      setNewPinValue(e.target.value.replace(/\D/g, '').slice(0, maxLen));
+                      setPinFormError('');
+                    }}
+                    placeholder={pinTarget.role === 'ADMIN' ? '예: 123456' : '예: 1234'}
+                    className={`h-11 w-full rounded-lg border border-slate-300 pr-10 pl-3.5 font-mono text-base tracking-[0.25em] text-slate-900 placeholder:font-sans placeholder:text-sm placeholder:tracking-normal focus:border-blue-600 focus:outline-none ${
+                      showResetPin ? '' : 'pin-masked'
+                    }`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPin((v) => !v)}
+                    aria-label={showResetPin ? 'PIN 숨기기' : 'PIN 보기'}
+                    className="absolute right-2 flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    {showResetPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
               {pinFormError && (
                 <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
                   {pinFormError}
                 </p>
               )}
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPinTarget(null)}
-                  className="h-10 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  취소
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingPin}
-                  className="h-10 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {savingPin ? '저장 중...' : 'PIN 즉시 변경'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {pinTarget.role !== 'ADMIN' ? (
+                  <button
+                    type="button"
+                    disabled={savingPin}
+                    onClick={handleClearPinToUnset}
+                    className="h-10 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    미설정으로 초기화
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPinTarget(null)}
+                    className="h-10 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingPin}
+                    className="h-10 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {savingPin ? '저장 중...' : 'PIN 즉시 변경'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
