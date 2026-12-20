@@ -273,7 +273,7 @@ export function LoginView({ loginUsers, onLoginSuccess }: LoginViewProps) {
       {/* Top Brand Header: 디벗On Logo + Subtitle */}
       <div className="mb-4 flex flex-col items-center text-center">
         <img
-          src="/dibeotOn-logo.png"
+          src="/dibeot-logo.png"
           alt="디벗On 로고"
           className="h-14 w-14 rounded-2xl object-contain shadow-lg shadow-black/40 sm:h-16 sm:w-16"
         />

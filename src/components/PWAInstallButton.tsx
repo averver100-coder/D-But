@@ -61,7 +61,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <img
-                    src="/dibeotOn-logo.png"
+                    src="/dibeot-logo.png"
                     alt="디벗On 로고"
                     className="h-10 w-10 rounded-xl object-contain"
                   />

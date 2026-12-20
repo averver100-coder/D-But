@@ -1,5 +1,13 @@
-const CACHE_NAME = 'dibeoton-pwa-v4';
-const PRECACHE_URLS = ['/', '/manifest.json', '/dibeotOn-logo.png'];
+const CACHE_NAME = 'dibeoton-pwa-v5';
+const PRECACHE_URLS = [
+  '/',
+  '/manifest.json?v=2',
+  '/dibeot-logo.png',
+  '/pwa-192x192.png?v=2',
+  '/pwa-512x512.png?v=2',
+  '/apple-touch-icon.png?v=2',
+  '/favicon.png?v=2',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

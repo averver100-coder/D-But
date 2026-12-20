@@ -709,7 +709,7 @@ export default function App() {
             {/* Zone 1: Brand logo + wordmark */}
             <div className="flex shrink-0 items-center gap-2.5">
               <img
-                src="/dibeotOn-logo.png"
+                src="/dibeot-logo.png"
                 alt="디벗On 로고"
                 className="h-8 w-8 rounded-lg object-contain"
               />
