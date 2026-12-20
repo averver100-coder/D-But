@@ -1,0 +1,1037 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, LogOut, Users } from 'lucide-react';
+import {
+  ActiveTab,
+  AppDataSnapshot,
+  AuthSession,
+  ChargerRecord,
+  ChargerStatus,
+  ClassSettingRecord,
+  DeviceComponents,
+  DeviceLocation,
+  DeviceModelRecord,
+  DeviceRecord,
+  DeviceStatus,
+  DistributionMode,
+  EnrollmentStatus,
+  IssueStatus,
+  StudentRecord,
+  UserRecord,
+  UserRole,
+} from './types';
+import { gasApi } from './services/gasApi';
+import { detectFleetIpAnomalies } from './utils/ipValidation';
+import { buildClassSummaries } from './utils/classAggregator';
+import { LoginView } from './components/LoginView';
+import { AdminLoginModal } from './components/AdminLoginModal';
+import { Footer } from './components/Footer';
+import { DashboardView } from './components/DashboardView';
+import { ClassDetailView } from './components/ClassDetailView';
+import { InspectionView } from './components/InspectionView';
+import { IssuesView } from './components/IssuesView';
+import { DeviceFilterMode, DevicesView } from './components/DevicesView';
+import { IpEditModal } from './components/IpEditModal';
+import { DeviceSwapModal } from './components/DeviceSwapModal';
+import { DeviceDetailModal } from './components/DeviceDetailModal';
+import { StudentRosterModal } from './components/StudentRosterModal';
+import { CsvUploadModal } from './components/CsvUploadModal';
+import { AdminPanelView } from './components/AdminPanelView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { Toast, ToastMessage } from './components/Toast';
+
+interface NavTabDef {
+  id: ActiveTab;
+  label: string;
+}
+
+function getAllowedTabs(role: UserRole): NavTabDef[] {
+  if (role === 'TEACHER') {
+    return [{ id: 'my-class', label: '내 반 디벗 현황' }];
+  }
+  if (role === 'TUTOR') {
+    return [
+      { id: 'inspection', label: '튜터 점검' },
+      { id: 'issues', label: '이슈 관리' },
+      { id: 'dashboard', label: '대시보드' },
+      { id: 'devices', label: '기기·IP' },
+    ];
+  }
+  return [
+    { id: 'dashboard', label: '대시보드' },
+    { id: 'inspection', label: '튜터 점검' },
+    { id: 'issues', label: '이슈 관리' },
+    { id: 'devices', label: '기기·IP' },
+    { id: 'admin', label: '관리자 설정' },
+  ];
+}
+
+function getDefaultTab(role: UserRole): ActiveTab {
+  if (role === 'TEACHER') return 'my-class';
+  if (role === 'TUTOR') return 'inspection';
+  return 'dashboard';
+}
+
+function getRoleKoreanLabel(session: AuthSession): string {
+  if (session.role === 'TEACHER') {
+    return `${session.name} (${session.grade ?? '-'}-${session.classNum ?? '-'})`;
+  }
+  if (session.role === 'TUTOR') return `${session.name} 튜터`;
+  return `${session.name} 관리자`;
+}
+
+async function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+}
+
+export default function App() {
+  const [loginUsers, setLoginUsers] = useState<UserRecord[]>([]);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  const [data, setData] = useState<AppDataSnapshot | null>(() =>
+    gasApi.getCachedSnapshot()
+  );
+  const [loadingData, setLoadingData] = useState(false);
+  const [syncingData, setSyncingData] = useState(false);
+  const syncSeqRef = useRef(0);
+
+  // Modals & Cross-View Navigation State
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [detailTarget, setDetailTarget] = useState<DeviceRecord | null>(null);
+  const [ipEditTarget, setIpEditTarget] = useState<DeviceRecord | null>(null);
+  const [createDeviceOpen, setCreateDeviceOpen] = useState(false);
+  const [swapTarget, setSwapTarget] = useState<DeviceRecord | null>(null);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [studentRosterOpen, setStudentRosterOpen] = useState(false);
+
+  const [inspectClassKey, setInspectClassKey] = useState<string | null>(null);
+  const [devicesFilter, setDevicesFilter] = useState<DeviceFilterMode>('all');
+  const [devicesQuery, setDevicesQuery] = useState('');
+
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const showToast = useCallback((type: 'success' | 'error', text: string) => {
+    const id = Date.now();
+    setToast({ id, type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Load public teacher/tutor list for PIN login screen
+  const refreshLoginUsers = useCallback(async () => {
+    try {
+      const list = await gasApi.getPublicLoginUsers();
+      setLoginUsers(list);
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '로그인 사용자 목록을 불러오지 못했습니다.'
+      );
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    refreshLoginUsers();
+  }, [refreshLoginUsers]);
+
+  // Background precheck (?action=version) & conditional bootstrap prefetch on login screen mount
+  useEffect(() => {
+    if (session) return;
+    let active = true;
+    void gasApi.prefetchOnLoginMount().then((res) => {
+      if (active && res.snapshot) {
+        setData(res.snapshot);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [session]);
+
+  // Fetch full snapshot (uses dataVersion + localStorage cache invalidation)
+  const loadAppData = useCallback(
+    async (force = false, background = false) => {
+      const seq = ++syncSeqRef.current;
+      if (background) {
+        setSyncingData(true);
+      } else {
+        setLoadingData(true);
+      }
+      try {
+        const snapshot = await gasApi.fetchBootstrap(force);
+        if (syncSeqRef.current === seq) {
+          setData(snapshot);
+        }
+      } catch (err) {
+        if (!background || !gasApi.getCachedSnapshot()) {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : '데이터를 불러오는 중 오류가 발생했습니다.'
+          );
+        }
+      } finally {
+        if (syncSeqRef.current === seq) {
+          setLoadingData(false);
+          setSyncingData(false);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  const handleLoginSuccess = (nextSession: AuthSession) => {
+    // 1) login 응답 즉시 화면 전환 및 환영 토스트 표시
+    setSession(nextSession);
+    setActiveTab(getDefaultTab(nextSession.role));
+    showToast('success', `${getRoleKoreanLabel(nextSession)} 계정으로 로그인했습니다.`);
+
+    // 2) 로컬 캐시가 있으면 즉시 렌더링하고, 사전 version 검증 완료 시 bootstrap 생략
+    const cached = gasApi.getCachedSnapshot();
+    if (cached) {
+      setData(cached);
+      if (gasApi.isCacheKnownFresh()) {
+        setLoadingData(false);
+        setSyncingData(false);
+        return;
+      }
+    }
+
+    // 3) 버전이 다르거나 사전 조회 진행 중인 경우에만 상단 얇은 동기화 표시와 함께 백그라운드 동기화
+    void loadAppData(false, Boolean(cached));
+  };
+
+  const handleLogout = () => {
+    setSession(null);
+    setDetailTarget(null);
+    setIpEditTarget(null);
+    setCreateDeviceOpen(false);
+    setSwapTarget(null);
+    setCsvModalOpen(false);
+    setStudentRosterOpen(false);
+    refreshLoginUsers();
+    showToast('success', '로그아웃되었습니다.');
+  };
+
+  // School-wide common Wi-Fi from Config
+  const commonWifiId = data?.config.COMMON_WIFI_ID || '';
+  const commonWifiPw = data?.config.COMMON_WIFI_PW || '';
+
+  // Derived Fleet Analytics (scoped to active distribution policy)
+  const anomalyMap = useMemo(
+    () =>
+      data
+        ? detectFleetIpAnomalies(data.devices, {
+            classSettings: data.classSettings ?? [],
+            distributionMode: data.config?.DISTRIBUTION_MODE || 'ALL',
+          })
+        : new Map(),
+    [data]
+  );
+
+  const classSummaries = useMemo(
+    () => (data ? buildClassSummaries(data, anomalyMap) : []),
+    [data, anomalyMap]
+  );
+
+  const spareDevices = useMemo(
+    () => (data ? data.devices.filter((d) => d.location === '보관') : []),
+    [data]
+  );
+
+  const teacherClassSummary = useMemo(() => {
+    if (!session || session.role !== 'TEACHER') return null;
+    if (session.grade == null || session.classNum == null) return null;
+    const key = `${session.grade}-${session.classNum}`;
+    return classSummaries.find((c) => c.key === key) ?? null;
+  }, [session, classSummaries]);
+
+  // Copy device IP + common Wi-Fi ID/PW
+  const handleCopyNetwork = useCallback(
+    async (device: DeviceRecord) => {
+      const payload = `IP: ${device.ip || '미설정'} / 공통 Wi-Fi ID: ${commonWifiId || '미설정'} / PW: ${commonWifiPw || '미설정'}`;
+      try {
+        await copyToClipboard(payload);
+        showToast('success', `${device.deviceId} IP 및 공통 Wi-Fi 정보가 복사되었습니다.`);
+      } catch {
+        showToast('error', '클립보드 복사에 실패했습니다.');
+      }
+    },
+    [commonWifiId, commonWifiPw, showToast]
+  );
+
+  // Copy school-wide common Wi-Fi only
+  const handleCopyCommonWifi = useCallback(async () => {
+    const payload = `Wi-Fi ID: ${commonWifiId || '미설정'} / PW: ${commonWifiPw || '미설정'}`;
+    try {
+      await copyToClipboard(payload);
+      showToast('success', '전 기기 공통 무선 인터넷 ID/PW가 복사되었습니다.');
+    } catch {
+      showToast('error', '클립보드 복사에 실패했습니다.');
+    }
+  }, [commonWifiId, commonWifiPw, showToast]);
+
+  // Mutation wrappers
+  const handleCreateDevice = async (params: {
+    deviceId: string;
+    serial: string;
+    modelId?: string;
+    purchaseYear: number | null;
+    deviceType: string;
+    brand?: string;
+    manufacturer?: string;
+    modelName?: string;
+    location: DeviceLocation;
+    grade?: number | null;
+    classNum?: number | null;
+    studentNo?: number | null;
+    studentId?: string;
+    studentName?: string;
+    ip: string;
+    components?: DeviceComponents;
+    note: string;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.createDevice(session, params);
+      setData(snap);
+      showToast('success', `${params.deviceId} 기기가 신규 등록되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '기기 등록 실패');
+      throw err;
+    }
+  };
+
+  const handleSaveIpEdit = async (params: {
+    deviceId: string;
+    ip: string;
+    serial?: string;
+    modelId?: string;
+    purchaseYear: number | null;
+    deviceType: string;
+    brand?: string;
+    manufacturer?: string;
+    modelName?: string;
+    location?: DeviceLocation;
+    note: string;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.updateDeviceNetwork(session, params);
+      setData(snap);
+      showToast('success', `${params.deviceId} 무선 IP 및 기기 정보가 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '저장 실패');
+      throw err;
+    }
+  };
+
+  const handleToggleComponent = async (
+    device: DeviceRecord,
+    key: 'pen' | 'case' | 'charger' | 'handedOut'
+  ) => {
+    if (!session) return;
+    const nextComponents: DeviceComponents = {
+      ...device.components,
+      [key]: key === 'handedOut' ? !(device.components.handedOut !== false) : !device.components[key],
+    };
+    try {
+      const snap = await gasApi.updateDeviceStatus(session, {
+        deviceId: device.deviceId,
+        components: nextComponents,
+      });
+      setData(snap);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '상태 변경 실패');
+    }
+  };
+
+  const handleConfirmSwap = async (params: {
+    sourceDeviceId: string;
+    spareDeviceId: string;
+    reason: string;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.swapDevice(session, params);
+      setData(snap);
+      showToast(
+        'success',
+        `${params.sourceDeviceId} → ${params.spareDeviceId} IP·배정 승계 교체가 완료되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '기기 교체 실패');
+      throw err;
+    }
+  };
+
+  const handleSaveInspection = async (params: {
+    grade: number;
+    classNum: number;
+    chargerStatus: ChargerStatus;
+    items: {
+      deviceId: string;
+      deviceStatus: DeviceStatus;
+      components: DeviceComponents;
+      memo: string;
+    }[];
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.recordInspection(session, params);
+      setData(snap);
+      showToast(
+        'success',
+        `${params.grade}학년 ${params.classNum}반 점검 기록이 저장되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '점검 저장 실패');
+    }
+  };
+
+  const handleCreateIssue = async (
+    deviceId: string,
+    symptom: string,
+    actionMemo = ''
+  ) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.createIssue(session, { deviceId, symptom, actionMemo });
+      setData(snap);
+      showToast('success', `${deviceId} 이슈가 접수되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '이슈 접수 실패');
+      throw err;
+    }
+  };
+
+  const handleUpdateIssue = async (
+    id: string,
+    status: IssueStatus,
+    actionMemo: string
+  ) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.updateIssue(session, { id, status, actionMemo });
+      setData(snap);
+      showToast('success', `${id} 상태가 "${status}"(으)로 변경되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '이슈 업데이트 실패');
+    }
+  };
+
+  const handleUpsertUser = async (user: {
+    originalName?: string;
+    name: string;
+    role: UserRole;
+    grade: number | null;
+    classNum: number | null;
+    pin?: string;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.upsertUser(session, user);
+      setData(snap);
+      refreshLoginUsers();
+      showToast('success', `${user.name} 계정이 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '계정 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleResetPin = async (targetName: string, newPin: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.resetUserPin(session, targetName, newPin);
+      setData(snap);
+      showToast('success', `${targetName} 계정의 PIN이 재설정되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'PIN 초기화 실패');
+      throw err;
+    }
+  };
+
+  const handleToggleUserStatus = async (targetName: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.toggleUserStatus(session, targetName);
+      setData(snap);
+      refreshLoginUsers();
+      const updated = snap.users.find((u) => u.name === targetName);
+      showToast(
+        'success',
+        updated?.status === 'SUSPENDED'
+          ? `${targetName} 계정이 정지(비활성) 처리되었습니다.`
+          : `${targetName} 계정의 정지가 해제되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '계정 상태 변경 실패');
+    }
+  };
+
+  const handleDeleteUser = async (targetName: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.deleteUser(session, targetName);
+      setData(snap);
+      refreshLoginUsers();
+      showToast('success', `${targetName} 계정이 삭제되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '계정 삭제 실패');
+    }
+  };
+
+  const handleUpsertDeviceModel = async (model: DeviceModelRecord) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.upsertDeviceModel(session, model);
+      setData(snap);
+      showToast('success', `${model.modelName} 기기 모델이 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '기기 모델 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleDeleteDeviceModel = async (modelId: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.deleteDeviceModel(session, modelId);
+      setData(snap);
+      showToast('success', '기기 모델이 삭제되었습니다.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '기기 모델 삭제 실패');
+    }
+  };
+
+  const handleUpsertCharger = async (
+    charger: ChargerRecord & { originalChargerId?: string }
+  ) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.upsertCharger(session, charger);
+      setData(snap);
+      showToast('success', `${charger.chargerId} 충전함 정보가 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '충전함 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleDeleteCharger = async (chargerId: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.deleteCharger(session, chargerId);
+      setData(snap);
+      showToast('success', `${chargerId} 충전함이 삭제되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '충전함 삭제 실패');
+    }
+  };
+
+  const handleApplyCsvDiff = async (params: {
+    added: DeviceRecord[];
+    modified: DeviceRecord[];
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.applyCsvDiff(session, params);
+      setData(snap);
+      showToast(
+        'success',
+        `CSV 병합 완료: 신규 ${params.added.length}건, 변경 ${params.modified.length}건 반영`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'CSV 반영 실패');
+      throw err;
+    }
+  };
+
+  const handleRollover = async () => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.rolloverAcademicYear(session);
+      setData(snap);
+      showToast(
+        'success',
+        '학년도 전환이 완료되었습니다. 기기 마스터와 무선 IP는 안전하게 유지되었습니다.'
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '학년도 전환 실패');
+    }
+  };
+
+  const handleManualBackup = async () => {
+    if (!session) return;
+    try {
+      const res = await gasApi.runManualBackup(session);
+      setData(res.snapshot);
+      showToast('success', res.message);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '백업 실패');
+    }
+  };
+
+  const handleUpdateConfig = async (key: string, value: string) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.updateConfig(session, key, value);
+      setData(snap);
+      showToast('success', `${key} 설정이 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '설정 저장 실패');
+    }
+  };
+
+  const handleSaveCommonWifi = async (wifiId: string, wifiPw: string) => {
+    if (!session || session.role !== 'ADMIN') {
+      showToast('error', '최고관리자만 공통 무선 인터넷 설정을 수정할 수 있습니다.');
+      return;
+    }
+    try {
+      await gasApi.updateConfig(session, 'COMMON_WIFI_ID', wifiId);
+      const snap = await gasApi.updateConfig(session, 'COMMON_WIFI_PW', wifiPw);
+      setData(snap);
+      showToast('success', '전 기기 공통 무선 인터넷 ID/PW가 저장되었습니다.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '공통 Wi-Fi 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleSaveDistributionPolicy = async (params: {
+    distributionMode: DistributionMode;
+    classSettings: ClassSettingRecord[];
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.saveDistributionPolicy(session, params);
+      setData(snap);
+      const targetCount = snap.classSettings.filter((c) => c.isTargetClass).length;
+      showToast(
+        'success',
+        `배부 정책이 저장되었습니다. (대상 ${targetCount}/${snap.classSettings.length}학급)`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '배부 정책 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleUpsertStudent = async (params: {
+    originalStudentId?: string;
+    student: Omit<StudentRecord, 'statusUpdatedAt'>;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.upsertStudent(session, params);
+      setData(snap);
+      showToast(
+        'success',
+        params.originalStudentId
+          ? `${params.student.name} 학생 명렬 정보가 수정되었습니다.`
+          : `${params.student.name} 전입생이 등록되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '학생 명렬 저장 실패');
+      throw err;
+    }
+  };
+
+  const handleUpdateStudentStatus = async (params: {
+    studentId: string;
+    status: EnrollmentStatus;
+    note?: string;
+  }) => {
+    if (!session) return;
+    try {
+      const snap = await gasApi.updateStudentStatus(session, params);
+      setData(snap);
+      showToast(
+        'success',
+        params.status === '재학'
+          ? '학생 학적 상태가 재학으로 복구되었습니다.'
+          : `학생 학적 상태가 "${params.status}"(비활성)으로 변경되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '학적 상태 변경 실패');
+      throw err;
+    }
+  };
+
+  const handleRunNewSemesterWizard = async (params: {
+    promoteGrades: boolean;
+    classShiftMap: Record<string, number>;
+    graduateThirdGrade: boolean;
+  }) => {
+    if (!session) return;
+    try {
+      const res = await gasApi.runNewSemesterWizard(session, params);
+      setData(res.snapshot);
+      showToast(
+        'success',
+        `신학기 정리 완료: 진급·반편성 ${res.promotedCount}명, 3학년 졸업 처리 ${res.graduatedCount}명`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '신학기 정리 실패');
+      throw err;
+    }
+  };
+
+  const allowedTabs = session ? getAllowedTabs(session.role) : [];
+  const safeActiveTab: ActiveTab = session
+    ? allowedTabs.some((t) => t.id === activeTab)
+      ? activeTab
+      : getDefaultTab(session.role)
+    : 'dashboard';
+
+  return (
+    <div
+      className={`flex min-h-screen flex-col ${
+        session ? 'bg-slate-50 text-slate-900' : 'bg-[#060b16] text-slate-100'
+      }`}
+    >
+      {/* Clean 3-Zone Top Bar (only shown after login) */}
+      {session && (
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 md:gap-6 lg:px-8">
+            {/* Zone 1: Brand logo + wordmark */}
+            <div className="flex shrink-0 items-center gap-2.5">
+              <img
+                src="/dibeotOn-logo.png"
+                alt="디벗On 로고"
+                className="h-8 w-8 rounded-lg object-contain"
+              />
+              <span className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+                디벗On
+              </span>
+            </div>
+
+            {/* Zone 2: Strictly role-separated single-line nav links (desktop) */}
+            <nav
+              aria-label="주요 메뉴"
+              className="hidden items-center gap-6 md:flex"
+            >
+              {allowedTabs.map((tab) => {
+                const active = safeActiveTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`relative flex h-14 items-center text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'text-slate-900 after:absolute after:right-0 after:bottom-0 after:left-0 after:h-0.5 after:bg-slate-900'
+                        : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+              {session.role !== 'TEACHER' && (
+                <button
+                  type="button"
+                  onClick={() => setStudentRosterOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0"
+                >
+                  <Users className="h-3.5 w-3.5 text-slate-600" />
+                  학생 명렬표
+                </button>
+              )}
+            </nav>
+
+            {/* Zone 3: Single primary action (Logout when signed in) + conditional PWA install */}
+            <div className="flex shrink-0 items-center gap-2">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <span className="max-w-[80px] truncate sm:max-w-[140px]">{getRoleKoreanLabel(session)}</span>
+                <LogOut className="h-3.5 w-3.5 text-slate-500" />
+              </button>
+            </div>
+          </div>
+
+          {/* Thin top sync bar shown only when background version/bootstrap sync is running */}
+          {syncingData && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-t border-indigo-100 bg-indigo-50/90 px-4 py-1 text-center text-[11px] font-semibold text-indigo-800"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="h-3 w-3 animate-spin text-indigo-600" />
+                최신 데이터를 동기화하는 중입니다...
+              </span>
+            </div>
+          )}
+        </header>
+      )}
+
+      {/* Main Content */}
+      {!session ? (
+        <LoginView loginUsers={loginUsers} onLoginSuccess={handleLoginSuccess} />
+      ) : (
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+          {/* Mobile/Tablet Non-Sticky Tab Strip */}
+          {allowedTabs.length > 1 && (
+            <nav
+              aria-label="모바일 메뉴"
+              className="mb-5 flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 md:hidden"
+            >
+              {allowedTabs.map((tab) => {
+                const active = safeActiveTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`min-h-[40px] flex-1 rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+              {session.role !== 'TEACHER' && (
+                <button
+                  type="button"
+                  onClick={() => setStudentRosterOpen(true)}
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1 rounded-md px-3 text-xs font-semibold text-slate-700 hover:bg-white/60 whitespace-nowrap"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  학생 명렬표
+                </button>
+              )}
+            </nav>
+          )}
+
+          {loadingData && !data ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/70 px-4 py-2.5 text-xs font-semibold text-indigo-800">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                초기 데이터를 불러오는 중입니다...
+              </div>
+              <div className="h-24 animate-pulse rounded-xl border border-slate-200 bg-white" />
+              <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white" />
+            </div>
+          ) : !data ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+              <p className="text-sm text-slate-600">데이터를 불러오지 못했습니다.</p>
+              <button
+                type="button"
+                onClick={() => loadAppData(true, false)}
+                className="mt-4 h-10 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white"
+              >
+                다시 시도
+              </button>
+            </div>
+          ) : (
+            <>
+              {safeActiveTab === 'my-class' && session.role === 'TEACHER' && (
+                <ClassDetailView
+                  session={session}
+                  classSummary={teacherClassSummary}
+                  chargers={data.chargers}
+                  anomalyMap={anomalyMap}
+                  commonWifiId={commonWifiId}
+                  commonWifiPw={commonWifiPw}
+                  onCopyNetwork={handleCopyNetwork}
+                  onCopyCommonWifi={handleCopyCommonWifi}
+                  onToggleComponent={handleToggleComponent}
+                  onOpenIpEdit={setIpEditTarget}
+                  onReportIssue={(deviceId, symptom) =>
+                    handleCreateIssue(deviceId, symptom)
+                  }
+                />
+              )}
+
+              {safeActiveTab === 'dashboard' && session.role !== 'TEACHER' && (
+                <DashboardView
+                  data={data}
+                  classSummaries={classSummaries}
+                  anomalyMap={anomalyMap}
+                  onGoInspectClass={(grade, classNum) => {
+                    setInspectClassKey(`${grade}-${classNum}`);
+                    setActiveTab('inspection');
+                  }}
+                  onGoIssues={() => setActiveTab('issues')}
+                  onGoDevicesWithFilter={(filter, query = '') => {
+                    setDevicesFilter(filter);
+                    setDevicesQuery(query);
+                    setActiveTab('devices');
+                  }}
+                  onOpenSwapModal={setSwapTarget}
+                  onOpenIpEdit={setIpEditTarget}
+                />
+              )}
+
+              {safeActiveTab === 'inspection' && session.role !== 'TEACHER' && (
+                <InspectionView
+                  classSummaries={classSummaries}
+                  chargers={data.chargers}
+                  initialClassKey={inspectClassKey}
+                  anomalyMap={anomalyMap}
+                  commonWifiId={commonWifiId}
+                  commonWifiPw={commonWifiPw}
+                  spareCount={spareDevices.length}
+                  onSaveInspection={handleSaveInspection}
+                  onCopyNetwork={handleCopyNetwork}
+                  onCopyCommonWifi={handleCopyCommonWifi}
+                  onOpenIpEdit={setIpEditTarget}
+                  onOpenSwapModal={setSwapTarget}
+                />
+              )}
+
+              {safeActiveTab === 'issues' && session.role !== 'TEACHER' && (
+                <IssuesView
+                  issues={data.issues}
+                  devices={data.devices}
+                  spareCount={spareDevices.length}
+                  onCreateIssue={handleCreateIssue}
+                  onUpdateIssue={handleUpdateIssue}
+                  onOpenSwapModal={setSwapTarget}
+                />
+              )}
+
+              {safeActiveTab === 'devices' && session.role !== 'TEACHER' && (
+                <DevicesView
+                  role={session.role}
+                  devices={data.devices}
+                  anomalyMap={anomalyMap}
+                  commonWifiId={commonWifiId}
+                  commonWifiPw={commonWifiPw}
+                  initialFilter={devicesFilter}
+                  initialQuery={devicesQuery}
+                  onCopyNetwork={handleCopyNetwork}
+                  onCopyCommonWifi={handleCopyCommonWifi}
+                  onSaveCommonWifi={handleSaveCommonWifi}
+                  onOpenDetail={setDetailTarget}
+                  onOpenCreateDevice={() => {
+                    setIpEditTarget(null);
+                    setCreateDeviceOpen(true);
+                  }}
+                  onOpenIpEdit={(dev) => {
+                    setCreateDeviceOpen(false);
+                    setIpEditTarget(dev);
+                  }}
+                  onOpenSwapModal={setSwapTarget}
+                  onOpenCsvModal={() => setCsvModalOpen(true)}
+                  onNotify={showToast}
+                />
+              )}
+
+              {safeActiveTab === 'admin' && session.role === 'ADMIN' && (
+                <AdminPanelView
+                  data={data}
+                  onUpsertUser={handleUpsertUser}
+                  onResetPin={handleResetPin}
+                  onToggleUserStatus={handleToggleUserStatus}
+                  onDeleteUser={handleDeleteUser}
+                  onUpsertDeviceModel={handleUpsertDeviceModel}
+                  onDeleteDeviceModel={handleDeleteDeviceModel}
+                  onUpsertCharger={handleUpsertCharger}
+                  onDeleteCharger={handleDeleteCharger}
+                  onOpenCsvModal={() => setCsvModalOpen(true)}
+                  onRollover={handleRollover}
+                  onManualBackup={handleManualBackup}
+                  onUpdateConfig={handleUpdateConfig}
+                  onSaveDistributionPolicy={handleSaveDistributionPolicy}
+                />
+              )}
+            </>
+          )}
+        </main>
+      )}
+
+      {/* Footer with Copyright 2026 버버&싱글라이더 and Hidden Right Lock Icon */}
+      <Footer
+        session={session}
+        darkMode={!session}
+        onOpenAdminModal={() => setAdminModalOpen(true)}
+      />
+
+      {/* Modals */}
+      <AdminLoginModal
+        open={adminModalOpen}
+        onClose={() => setAdminModalOpen(false)}
+        onSuccess={handleLoginSuccess}
+      />
+
+      <DeviceDetailModal
+        device={detailTarget}
+        anomalies={detailTarget ? anomalyMap.get(detailTarget.deviceId) : undefined}
+        commonWifiId={commonWifiId}
+        commonWifiPw={commonWifiPw}
+        onClose={() => setDetailTarget(null)}
+        onCopyNetwork={handleCopyNetwork}
+        onOpenIpEdit={(dev) => {
+          setCreateDeviceOpen(false);
+          setIpEditTarget(dev);
+        }}
+      />
+
+      <IpEditModal
+        device={ipEditTarget}
+        createOpen={createDeviceOpen}
+        allDevices={data?.devices ?? []}
+        deviceModels={data?.deviceModels ?? []}
+        commonWifiId={commonWifiId}
+        commonWifiPw={commonWifiPw}
+        onClose={() => {
+          setIpEditTarget(null);
+          setCreateDeviceOpen(false);
+        }}
+        onSave={handleSaveIpEdit}
+        onCreate={handleCreateDevice}
+      />
+
+      <DeviceSwapModal
+        sourceDevice={swapTarget}
+        spareDevices={spareDevices}
+        commonWifiId={commonWifiId}
+        onClose={() => setSwapTarget(null)}
+        onConfirmSwap={handleConfirmSwap}
+      />
+
+      {session && session.role !== 'TEACHER' && (
+        <StudentRosterModal
+          open={studentRosterOpen}
+          students={data?.students ?? []}
+          onClose={() => setStudentRosterOpen(false)}
+          onUpsertStudent={handleUpsertStudent}
+          onUpdateStudentStatus={handleUpdateStudentStatus}
+          onRunNewSemesterWizard={handleRunNewSemesterWizard}
+        />
+      )}
+
+      {session?.role === 'ADMIN' && (
+        <CsvUploadModal
+          open={csvModalOpen}
+          existingDevices={data?.devices ?? []}
+          onClose={() => setCsvModalOpen(false)}
+          onApplyDiff={handleApplyCsvDiff}
+        />
+      )}
+
+      <Toast toast={toast} onDismiss={() => setToast(null)} />
+    </div>
+  );
+}

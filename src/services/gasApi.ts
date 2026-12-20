@@ -1,0 +1,1726 @@
+import { createInitialMockState, MockDatabaseState } from '../data/mockData';
+import { compareGradeClass } from '../utils/gradeClassSort';
+import {
+  AppDataSnapshot,
+  AuthSession,
+  ChargerRecord,
+  ChargerStatus,
+  ClassSettingRecord,
+  ConfigMap,
+  DeviceComponents,
+  DeviceLocation,
+  DeviceModelRecord,
+  DeviceRecord,
+  DeviceStatus,
+  DistributionMode,
+  EnrollmentStatus,
+  HubSummary,
+  IssueStatus,
+  StudentRecord,
+  UserRecord,
+  UserRole,
+  UserStatus,
+} from '../types';
+import { detectFleetIpAnomalies, isDeviceInTargetScope } from '../utils/ipValidation';
+
+const GAS_API_URL = (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
+const REQUEST_TIMEOUT_MS = 20_000; // 20초 타임아웃
+const MAX_RETRIES = 1; // 1회 자동 재시도
+const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
+const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v1';
+
+export const isLiveGasConnected = Boolean(GAS_API_URL);
+
+interface StoredSnapshotCache {
+  mode: 'live' | 'mock';
+  dataVersion: string;
+  snapshot: AppDataSnapshot;
+  savedAt: string;
+}
+
+// 인메모리 캐시 + localStorage 동기화 캐시 (dataVersion 기반 무효화)
+let cachedVersion: string | null = null;
+let cachedSnapshot: AppDataSnapshot | null = null;
+let verifiedServerVersion: string | null = null;
+let inFlightVersionPromise: Promise<string> | null = null;
+let inFlightBootstrapPromise: Promise<AppDataSnapshot> | null = null;
+
+function readCachedSnapshotFromStorage(): AppDataSnapshot | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSnapshotCache>;
+    const currentMode: 'live' | 'mock' = GAS_API_URL ? 'live' : 'mock';
+    if (parsed.mode !== currentMode || !parsed.snapshot) {
+      return null;
+    }
+    const normalized = normalizeSnapshot(parsed.snapshot);
+    if (!normalized.dataVersion && parsed.dataVersion) {
+      normalized.dataVersion = parsed.dataVersion;
+      normalized.config.dataVersion = parsed.dataVersion;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+function persistSnapshotCache(snapshot: AppDataSnapshot): AppDataSnapshot {
+  const normalized = normalizeSnapshot(snapshot);
+  cachedVersion = normalized.dataVersion || null;
+  cachedSnapshot = normalized;
+  if (normalized.dataVersion) {
+    verifiedServerVersion = normalized.dataVersion;
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const payload: StoredSnapshotCache = {
+        mode: GAS_API_URL ? 'live' : 'mock',
+        dataVersion: normalized.dataVersion || '',
+        snapshot: normalized,
+        savedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(payload));
+    } catch {
+      // 저장 공간 부족 등 예외는 앱 동작을 막지 않음
+    }
+  }
+  return normalized;
+}
+
+function clearPersistedSnapshotCache(): void {
+  cachedVersion = null;
+  cachedSnapshot = null;
+  verifiedServerVersion = null;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(SNAPSHOT_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+// 데모/테스트용 인메모리 DB (GAS URL 미설정 시 동작)
+let mockDb: MockDatabaseState = createInitialMockState();
+
+function cloneSnapshotFromMock(): AppDataSnapshot {
+  return normalizeSnapshot({
+    users: (mockDb.users ?? []).map(({ pin: _pin, ...rest }) => ({ ...rest })),
+    students: (mockDb.students ?? []).map((s) => ({ ...s })),
+    deviceModels: (mockDb.deviceModels ?? []).map((m) => ({
+      ...m,
+      defaultComponents: [...(m.defaultComponents ?? [])],
+    })),
+    chargers: (mockDb.chargers ?? []).map((c) => ({ ...c })),
+    classSettings: Array.isArray(mockDb.classSettings)
+      ? mockDb.classSettings.map((cs) => ({ ...cs }))
+      : undefined,
+    devices: (mockDb.devices ?? []).map((d) => ({
+      ...d,
+      components: { ...d.components },
+    })),
+    inspections: (mockDb.inspections ?? []).map((i) => ({ ...i })),
+    issues: (mockDb.issues ?? []).map((i) => ({ ...i })),
+    auditLogs: [...(mockDb.auditLogs ?? [])].sort((a, b) =>
+      b.timestamp.localeCompare(a.timestamp)
+    ),
+    config: { ...(mockDb.config ?? {}) },
+    dataVersion: mockDb.config?.dataVersion,
+  });
+}
+
+function appendMockAudit(
+  actor: string,
+  role: UserRole,
+  action: string,
+  detail: string
+): void {
+  mockDb.auditLogs.unshift({
+    timestamp: new Date().toISOString(),
+    actor,
+    role,
+    action,
+    detail,
+  });
+}
+
+function bumpMockVersion(): string {
+  const version = new Date().toISOString();
+  mockDb.config.dataVersion = version;
+  return version;
+}
+
+/**
+ * 20초 타임아웃 + 1회 자동 재시도 fetch 래퍼
+ */
+async function fetchWithTimeoutAndRetry<T>(
+  url: string,
+  options?: RequestInit
+): Promise<T> {
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: 서버 응답 오류`);
+      }
+
+      const json = (await response.json()) as T;
+      return json;
+    } catch (err) {
+      window.clearTimeout(timeoutId);
+      lastError = err;
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      if (attempt < MAX_RETRIES) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        continue;
+      }
+      if (isAbort) {
+        throw new Error('서버 응답 시간이 20초를 초과했습니다. 네트워크 상태를 확인해 주세요.');
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('네트워크 요청에 실패했습니다.');
+}
+
+function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
+  const users = Array.isArray(raw.users) ? raw.users : [];
+  const devices = Array.isArray(raw.devices) ? raw.devices : [];
+  const config: ConfigMap = {
+    dataVersion: raw.config?.dataVersion ?? raw.dataVersion ?? '',
+    BACKUP_FOLDER_ID: raw.config?.BACKUP_FOLDER_ID ?? '',
+    LAST_MANUAL_BACKUP_AT: raw.config?.LAST_MANUAL_BACKUP_AT ?? '',
+    COMMON_WIFI_ID: raw.config?.COMMON_WIFI_ID ?? '',
+    COMMON_WIFI_PW: raw.config?.COMMON_WIFI_PW ?? '',
+    DISTRIBUTION_MODE: raw.config?.DISTRIBUTION_MODE ?? 'ALL',
+    ...(raw.config ?? {}),
+  };
+
+  let classSettings: ClassSettingRecord[];
+  if (Array.isArray(raw.classSettings)) {
+    classSettings = raw.classSettings;
+  } else {
+    const keyMap = new Map<string, { grade: number; classNum: number }>();
+    for (const u of users) {
+      if (u.role === 'TEACHER' && u.grade != null && u.classNum != null) {
+        keyMap.set(`${u.grade}-${u.classNum}`, { grade: u.grade, classNum: u.classNum });
+      }
+    }
+    for (const d of devices) {
+      if (d.location === '교실' && d.grade != null && d.classNum != null) {
+        keyMap.set(`${d.grade}-${d.classNum}`, { grade: d.grade, classNum: d.classNum });
+      }
+    }
+    classSettings = Array.from(keyMap.entries())
+      .map(([key, val]) => ({
+        key,
+        grade: val.grade,
+        classNum: val.classNum,
+        hasClassroomPc: false,
+        isTargetClass: true,
+        note: '',
+      }))
+      .sort(compareGradeClass);
+  }
+
+  return {
+    users,
+    students: Array.isArray(raw.students) ? raw.students : [],
+    deviceModels: Array.isArray(raw.deviceModels) ? raw.deviceModels : [],
+    chargers: Array.isArray(raw.chargers) ? raw.chargers : [],
+    classSettings,
+    devices,
+    inspections: Array.isArray(raw.inspections) ? raw.inspections : [],
+    issues: Array.isArray(raw.issues) ? raw.issues : [],
+    auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+    config,
+    dataVersion: raw.dataVersion ?? config.dataVersion ?? '',
+  };
+}
+
+async function postGas<TResult = Record<string, unknown>>(
+  body: Record<string, unknown>
+): Promise<{ ok: boolean; dataVersion?: string; data?: AppDataSnapshot; result?: TResult; error?: string }> {
+  const res = await fetchWithTimeoutAndRetry<{
+    ok: boolean;
+    dataVersion?: string;
+    data?: AppDataSnapshot;
+    result?: TResult;
+    error?: string;
+  }>(GAS_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    throw new Error(res.error || '요청 처리 중 오류가 발생했습니다.');
+  }
+
+  if (res.data) {
+    res.data = persistSnapshotCache(res.data);
+  }
+  return res;
+}
+
+export const gasApi = {
+  /**
+   * 메모리 또는 localStorage에 저장된 최신 스냅샷을 즉시 동기 반환 (초기 렌더링 가속용)
+   */
+  getCachedSnapshot(): AppDataSnapshot | null {
+    if (cachedSnapshot) return cachedSnapshot;
+    const stored = readCachedSnapshotFromStorage();
+    if (stored) {
+      cachedSnapshot = stored;
+      cachedVersion = stored.dataVersion || null;
+    }
+    return stored;
+  },
+
+  /**
+   * 사전 조회된 서버 dataVersion과 로컬 캐시 dataVersion이 일치하는지 확인
+   */
+  isCacheKnownFresh(): boolean {
+    const cached = this.getCachedSnapshot();
+    if (!cached || !cached.dataVersion) return false;
+    if (!GAS_API_URL) {
+      return cached.dataVersion === mockDb.config.dataVersion;
+    }
+    return Boolean(verifiedServerVersion && cached.dataVersion === verifiedServerVersion);
+  },
+
+  /**
+   * 백그라운드 ?action=version 단독 조회 (중복 호출 방지)
+   */
+  async checkVersion(): Promise<string> {
+    if (!GAS_API_URL) {
+      const ver = mockDb.config.dataVersion || '';
+      verifiedServerVersion = ver;
+      return ver;
+    }
+
+    if (inFlightVersionPromise) {
+      return inFlightVersionPromise;
+    }
+
+    inFlightVersionPromise = fetchWithTimeoutAndRetry<{ ok: boolean; dataVersion: string }>(
+      `${GAS_API_URL}?action=version`
+    )
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error('버전 확인 실패');
+        }
+        verifiedServerVersion = res.dataVersion || '';
+        return verifiedServerVersion;
+      })
+      .finally(() => {
+        inFlightVersionPromise = null;
+      });
+
+    return inFlightVersionPromise;
+  },
+
+  /**
+   * 로그인 화면 마운트 시 백그라운드 사전 조회:
+   * 1) ?action=version을 호출해 localStorage 캐시 버전과 비교
+   * 2) 버전이 같으면 bootstrap 호출을 생략해 트래픽·지연 최소화
+   * 3) 버전이 다르거나 캐시가 없으면 로그인 화면에 머무르는 동안 백그라운드로 bootstrap 선조회
+   */
+  async prefetchOnLoginMount(): Promise<{
+    cacheHit: boolean;
+    snapshot: AppDataSnapshot | null;
+  }> {
+    try {
+      const cached = this.getCachedSnapshot();
+      const serverVersion = await this.checkVersion();
+
+      if (cached && cached.dataVersion && serverVersion && cached.dataVersion === serverVersion) {
+        return { cacheHit: true, snapshot: cached };
+      }
+
+      const fresh = await this.fetchBootstrap(true);
+      return { cacheHit: false, snapshot: fresh };
+    } catch {
+      return { cacheHit: false, snapshot: this.getCachedSnapshot() };
+    }
+  },
+
+  /**
+   * 로그인 화면용 공개 사용자(담임/튜터) 목록 조회 (최고관리자 및 PIN 미포함)
+   */
+  async getPublicLoginUsers(): Promise<UserRecord[]> {
+    if (!GAS_API_URL) {
+      return mockDb.users
+        .filter((u) => u.role === 'TEACHER' || u.role === 'TUTOR')
+        .map(({ pin: _pin, ...rest }) => ({ ...rest }));
+    }
+    const res = await fetchWithTimeoutAndRetry<{ ok: boolean; users: UserRecord[]; error?: string }>(
+      `${GAS_API_URL}?action=loginUsers`
+    );
+    if (!res.ok) throw new Error(res.error || '사용자 목록 조회 실패');
+    return res.users;
+  },
+
+  /**
+   * PIN 로그인 검증 (담임 / 튜터 / 숨김 최고관리자)
+   */
+  async loginWithPin(params: {
+    role: UserRole;
+    name?: string;
+    pin: string;
+  }): Promise<AuthSession> {
+    const cleanPin = params.pin.trim();
+    const cleanName = (params.name || '').trim();
+
+    if (!GAS_API_URL) {
+      let matched: (UserRecord & { pin: string }) | undefined;
+      if (params.role === 'ADMIN') {
+        matched = mockDb.users.find(
+          (u) => u.role === 'ADMIN' && u.pin === cleanPin
+        );
+        if (matched && matched.status === 'SUSPENDED') {
+          throw new Error('정지(비활성) 처리된 계정입니다.');
+        }
+      } else {
+        const byName = mockDb.users.find(
+          (u) => u.role === params.role && u.name === cleanName
+        );
+        if (byName && byName.status === 'SUSPENDED') {
+          throw new Error('정지(비활성) 처리된 계정입니다.');
+        }
+        matched =
+          byName && byName.pin === cleanPin ? byName : undefined;
+      }
+      if (!matched) {
+        throw new Error('이름 또는 PIN 번호가 일치하지 않습니다.');
+      }
+      return {
+        name: matched.name,
+        role: matched.role,
+        grade: matched.grade,
+        classNum: matched.classNum,
+      };
+    }
+
+    const res = await fetchWithTimeoutAndRetry<{
+      ok: boolean;
+      session?: AuthSession;
+      error?: string;
+    }>(GAS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'login',
+        role: params.role,
+        name: cleanName,
+        pin: cleanPin,
+      }),
+    });
+
+    if (!res.ok || !res.session) {
+      throw new Error(res.error || '로그인에 실패했습니다.');
+    }
+    return res.session;
+  },
+
+  /**
+   * 로그인 화면: 본인 확인(현재 PIN 검증) 후 개인 4자리 PIN 직접 변경
+   */
+  async changeOwnPin(params: {
+    role: UserRole;
+    name: string;
+    currentPin: string;
+    newPin: string;
+  }): Promise<void> {
+    const cleanName = params.name.trim();
+    const cleanCurrent = params.currentPin.trim();
+    const cleanNew = params.newPin.trim();
+
+    const requiredLength = params.role === 'ADMIN' ? 6 : 4;
+    if (!new RegExp(`^\\d{${requiredLength}}$`).test(cleanNew)) {
+      throw new Error(`새 PIN 번호는 숫자 ${requiredLength}자리로 입력해 주세요.`);
+    }
+    if (cleanCurrent === cleanNew) {
+      throw new Error('새 PIN 번호는 기존 PIN 번호와 다르게 설정해 주세요.');
+    }
+
+    if (!GAS_API_URL) {
+      const target = mockDb.users.find(
+        (u) => u.role === params.role && u.name === cleanName
+      );
+      if (!target) {
+        throw new Error('사용자 정보를 찾을 수 없습니다.');
+      }
+      if (target.status === 'SUSPENDED') {
+        throw new Error('정지(비활성) 처리된 계정은 PIN을 변경할 수 없습니다.');
+      }
+      if (target.pin !== cleanCurrent) {
+        throw new Error('현재 PIN 번호가 일치하지 않습니다.');
+      }
+      target.pin = cleanNew;
+      target.updatedAt = new Date().toISOString();
+      appendMockAudit(
+        target.name,
+        target.role,
+        '개인 PIN 변경',
+        `${target.name} 본인 확인 후 PIN 변경`
+      );
+      bumpMockVersion();
+      verifiedServerVersion = null;
+      cachedVersion = null;
+      cachedSnapshot = null;
+      return;
+    }
+
+    await postGas({
+      action: 'changeOwnPin',
+      role: params.role,
+      name: cleanName,
+      currentPin: cleanCurrent,
+      newPin: cleanNew,
+    });
+  },
+
+  /**
+   * dataVersion 기반 캐시 무효화:
+   * - in-flight bootstrap이 이미 진행 중이면 해당 요청을 재사용
+   * - localStorage 캐시의 dataVersion이 서버 dataVersion과 일치하면 ?action=bootstrap 호출 생략
+   * - 달라졌거나 캐시가 없을 때만 전체 스냅샷을 조회해 localStorage에 갱신
+   */
+  async fetchBootstrap(force = false): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const localCached = this.getCachedSnapshot();
+      if (!force && localCached && localCached.dataVersion === mockDb.config.dataVersion) {
+        verifiedServerVersion = localCached.dataVersion;
+        return localCached;
+      }
+      const snap = cloneSnapshotFromMock();
+      return persistSnapshotCache(snap);
+    }
+
+    if (!force) {
+      const localCached = this.getCachedSnapshot();
+      if (localCached && localCached.dataVersion) {
+        if (verifiedServerVersion && verifiedServerVersion === localCached.dataVersion) {
+          return localCached;
+        }
+        const serverVer = await this.checkVersion();
+        if (serverVer && serverVer === localCached.dataVersion) {
+          return localCached;
+        }
+      }
+    }
+
+    if (inFlightBootstrapPromise) {
+      return inFlightBootstrapPromise;
+    }
+
+    inFlightBootstrapPromise = fetchWithTimeoutAndRetry<{
+      ok: boolean;
+      data: AppDataSnapshot;
+      error?: string;
+    }>(`${GAS_API_URL}?action=bootstrap`)
+      .then((res) => {
+        if (!res.ok || !res.data) {
+          throw new Error(res.error || '데이터를 불러오지 못했습니다.');
+        }
+        return persistSnapshotCache(res.data);
+      })
+      .finally(() => {
+        inFlightBootstrapPromise = null;
+      });
+
+    return inFlightBootstrapPromise;
+  },
+
+  /**
+   * 통합관제센터(hub.srider.kr) 경량 요약 엔드포인트 (?action=summary)
+   * 현재 활성화된 배부 대상 학급(isTargetClass) 기준으로만 집계
+   */
+  async getHubSummary(): Promise<HubSummary> {
+    if (!GAS_API_URL) {
+      const distributionMode = mockDb.config.DISTRIBUTION_MODE || 'ALL';
+      const targetDevices = mockDb.devices.filter((d) =>
+        isDeviceInTargetScope(d, mockDb.classSettings, distributionMode)
+      );
+      const targetDeviceIds = new Set(targetDevices.map((d) => d.deviceId));
+      const inspectedSet = new Set(
+        mockDb.inspections
+          .filter((i) => targetDeviceIds.has(i.deviceId))
+          .map((i) => i.deviceId)
+      );
+      const openIssues = mockDb.issues.filter(
+        (i) => i.status !== '완료' && targetDeviceIds.has(i.deviceId)
+      ).length;
+      const ipWarnings = detectFleetIpAnomalies(mockDb.devices, {
+        classSettings: mockDb.classSettings,
+        distributionMode,
+      }).size;
+      return {
+        totalDevices: targetDevices.length,
+        inspectedCount: inspectedSet.size,
+        openIssues,
+        ipWarnings,
+        dataVersion: mockDb.config.dataVersion,
+      };
+    }
+
+    return fetchWithTimeoutAndRetry<HubSummary>(`${GAS_API_URL}?action=summary`);
+  },
+
+  /**
+   * 신규 개별 기기 등록 (기기 모델 드롭다운 연동)
+   */
+  async createDevice(
+    session: AuthSession,
+    params: {
+      deviceId: string;
+      serial: string;
+      modelId?: string;
+      purchaseYear: number | null;
+      deviceType: string;
+      brand?: string;
+      manufacturer?: string;
+      modelName?: string;
+      location: DeviceLocation;
+      grade?: number | null;
+      classNum?: number | null;
+      studentNo?: number | null;
+      studentId?: string;
+      studentName?: string;
+      enrollmentStatus?: EnrollmentStatus | '';
+      ip: string;
+      components?: DeviceComponents;
+      note?: string;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const cleanId = params.deviceId.trim();
+      if (!cleanId) throw new Error('관리번호를 입력해 주세요.');
+      if (mockDb.devices.some((d) => d.deviceId === cleanId)) {
+        throw new Error(`이미 등록된 관리번호입니다: ${cleanId}`);
+      }
+
+      const newDevice: DeviceRecord = {
+        deviceId: cleanId,
+        serial: params.serial.trim(),
+        modelId: params.modelId || '',
+        purchaseYear: params.purchaseYear ?? null,
+        deviceType: params.deviceType.trim() || '태블릿',
+        brand: (params.brand || '').trim(),
+        manufacturer: (params.manufacturer || '').trim(),
+        modelName: (params.modelName || '').trim(),
+        location: params.location || '교실',
+        grade: params.location === '교실' ? params.grade ?? null : null,
+        classNum: params.location === '교실' ? params.classNum ?? null : null,
+        studentNo: params.location === '교실' ? params.studentNo ?? null : null,
+        studentId: params.location === '교실' ? (params.studentId || '').trim() : '',
+        studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+        enrollmentStatus:
+          params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+        ip: params.ip.trim(),
+        status: '정상',
+        components: params.components
+          ? { ...params.components }
+          : { pen: true, case: true, charger: true, handedOut: params.location === '교실' },
+        note: (params.note || '').trim(),
+      };
+
+      mockDb.devices.push(newDevice);
+      appendMockAudit(
+        session.name,
+        session.role,
+        '개별 기기 신규 등록',
+        `${newDevice.deviceId} (${newDevice.modelName || newDevice.deviceType}, ${newDevice.purchaseYear ?? '-'}년형, IP: ${newDevice.ip || '미설정'})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'createDevice',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 기기 무선 IP 및 단말 모델·메타(도입연도/기기종류/브랜드/제조사/모델명/비고) 수정
+   */
+  async updateDeviceNetwork(
+    session: AuthSession,
+    params: {
+      deviceId: string;
+      ip: string;
+      serial?: string;
+      modelId?: string;
+      purchaseYear?: number | null;
+      deviceType?: string;
+      brand?: string;
+      manufacturer?: string;
+      modelName?: string;
+      location?: DeviceLocation;
+      note?: string;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const target = mockDb.devices.find((d) => d.deviceId === params.deviceId);
+      if (!target) throw new Error('대상 기기를 찾을 수 없습니다.');
+      const prevIp = target.ip || '미설정';
+      target.ip = params.ip.trim();
+      if (params.serial !== undefined) target.serial = params.serial.trim();
+      if (params.modelId !== undefined) target.modelId = params.modelId;
+      if (params.purchaseYear !== undefined) target.purchaseYear = params.purchaseYear;
+      if (params.deviceType !== undefined && params.deviceType.trim()) {
+        target.deviceType = params.deviceType.trim();
+      }
+      if (params.brand !== undefined) target.brand = params.brand.trim();
+      if (params.manufacturer !== undefined) target.manufacturer = params.manufacturer.trim();
+      if (params.modelName !== undefined) target.modelName = params.modelName.trim();
+      if (params.location !== undefined) target.location = params.location;
+      if (params.note !== undefined) target.note = params.note;
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '무선 IP·기기 정보 수정',
+        `${target.deviceId} IP(${prevIp} → ${target.ip || '미설정'}), ${target.purchaseYear ?? '-'}년형 ${target.modelName || target.deviceType}`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateDeviceNetwork',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 기기 상태 / 구성품 / 배부·회수 토글 수정
+   */
+  async updateDeviceStatus(
+    session: AuthSession,
+    params: {
+      deviceId: string;
+      status?: DeviceStatus;
+      location?: DeviceLocation;
+      components?: DeviceComponents;
+      note?: string;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const target = mockDb.devices.find((d) => d.deviceId === params.deviceId);
+      if (!target) throw new Error('대상 기기를 찾을 수 없습니다.');
+      if (params.status) target.status = params.status;
+      if (params.location) target.location = params.location;
+      if (params.components) target.components = { ...params.components };
+      if (params.note !== undefined) target.note = params.note;
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '기기 상태/구성품 변경',
+        `${target.deviceId} (${target.status}, 배부=${target.components.handedOut ? '완료' : '회수'})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateDeviceStatus',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 기기 교체 시 학년·반·번호·학생명·IP 원클릭 승계 (무선 ID/PW는 Config 공통 사용)
+   */
+  async swapDevice(
+    session: AuthSession,
+    params: { sourceDeviceId: string; spareDeviceId: string; reason: string }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const source = mockDb.devices.find((d) => d.deviceId === params.sourceDeviceId);
+      const spare = mockDb.devices.find((d) => d.deviceId === params.spareDeviceId);
+      if (!source || !spare) throw new Error('교체 대상 또는 예비 기기를 찾을 수 없습니다.');
+      if (spare.location !== '보관') throw new Error('예비 보관 상태의 기기만 교체할 수 있습니다.');
+
+      const inherited = {
+        grade: source.grade,
+        classNum: source.classNum,
+        studentNo: source.studentNo,
+        studentId: source.studentId,
+        studentName: source.studentName,
+        enrollmentStatus: source.enrollmentStatus,
+        ip: source.ip,
+      };
+
+      // 예비 기기로 원클릭 승계
+      spare.location = '교실';
+      spare.grade = inherited.grade;
+      spare.classNum = inherited.classNum;
+      spare.studentNo = inherited.studentNo;
+      spare.studentId = inherited.studentId;
+      spare.studentName = inherited.studentName;
+      spare.enrollmentStatus = inherited.enrollmentStatus;
+      spare.ip = inherited.ip;
+      spare.status = '정상';
+      spare.components = { pen: true, case: true, charger: true, handedOut: true };
+      spare.note = `${source.deviceId}에서 IP·배정 승계 (${new Date().toISOString().slice(0, 10)})`;
+
+      // 기존 고장 기기는 수리 위치로 자동 전환
+      source.location = '수리';
+      source.status = '수리중';
+      source.grade = null;
+      source.classNum = null;
+      source.studentNo = null;
+      source.studentId = '';
+      source.studentName = '';
+      source.enrollmentStatus = '';
+      source.ip = '';
+      source.note = `${spare.deviceId}로 승계 교체됨 / 사유: ${params.reason || '고장 교체'}`;
+
+      // 열려 있는 이슈가 있다면 자동 메모 보강
+      const openIssue = mockDb.issues.find(
+        (iss) => iss.deviceId === source.deviceId && iss.status !== '완료'
+      );
+      if (openIssue) {
+        openIssue.status = '수리중';
+        openIssue.action = `예비 기기(${spare.deviceId}) 승계 교체 완료 · 수리실 이관`;
+        openIssue.updatedAt = new Date().toISOString();
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '기기 교체 및 IP 승계',
+        `${source.deviceId} → ${spare.deviceId} (${inherited.grade}-${inherited.classNum} ${inherited.studentName}, IP: ${inherited.ip || '미설정'})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'swapDevice',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 반별 점검 기록 저장
+   */
+  async recordInspection(
+    session: AuthSession,
+    params: {
+      grade: number;
+      classNum: number;
+      chargerStatus: ChargerStatus;
+      items: {
+        deviceId: string;
+        deviceStatus: DeviceStatus;
+        components: DeviceComponents;
+        memo: string;
+      }[];
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const now = new Date().toISOString();
+      for (const item of params.items) {
+        mockDb.inspections.push({
+          inspectedAt: now,
+          grade: params.grade,
+          classNum: params.classNum,
+          deviceId: item.deviceId,
+          inspector: session.name,
+          chargerStatus: params.chargerStatus,
+          deviceStatus: item.deviceStatus,
+          memo: item.memo,
+        });
+        const dev = mockDb.devices.find((d) => d.deviceId === item.deviceId);
+        if (dev) {
+          dev.status = item.deviceStatus;
+          dev.components = { ...item.components };
+          if (item.memo) dev.note = item.memo;
+        }
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '반별 점검 완료',
+        `${params.grade}학년 ${params.classNum}반 ${params.items.length}대 점검 (충전함: ${params.chargerStatus})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'recordInspection',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 신규 이슈 접수
+   */
+  async createIssue(
+    session: AuthSession,
+    params: { deviceId: string; symptom: string; actionMemo?: string }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const now = new Date().toISOString();
+      const nextNum = String(mockDb.issues.length + 1).padStart(3, '0');
+      const id = `ISS-2026-${nextNum}`;
+      mockDb.issues.unshift({
+        id,
+        reportedAt: now,
+        deviceId: params.deviceId,
+        symptom: params.symptom.trim(),
+        status: '접수',
+        action: (params.actionMemo || '').trim(),
+        updatedAt: now,
+      });
+
+      const dev = mockDb.devices.find((d) => d.deviceId === params.deviceId);
+      if (dev) {
+        dev.status = '고장';
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '이슈 접수',
+        `${id} (${params.deviceId}): ${params.symptom.trim()}`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'createIssue',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 이슈 상태 변경 (접수 → 수리중 → 완료)
+   */
+  async updateIssue(
+    session: AuthSession,
+    params: { id: string; status: IssueStatus; actionMemo?: string }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const issue = mockDb.issues.find((i) => i.id === params.id);
+      if (!issue) throw new Error('이슈를 찾을 수 없습니다.');
+      const prevStatus = issue.status;
+      issue.status = params.status;
+      if (params.actionMemo !== undefined) issue.action = params.actionMemo;
+      issue.updatedAt = new Date().toISOString();
+
+      const dev = mockDb.devices.find((d) => d.deviceId === issue.deviceId);
+      if (dev) {
+        if (params.status === '수리중') dev.status = '수리중';
+        if (params.status === '완료') dev.status = '정상';
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '이슈 상태 변경',
+        `${issue.id} (${issue.deviceId}): ${prevStatus} → ${params.status}`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateIssue',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 계정 추가 또는 이름/담당 반/역할/PIN 수정
+   */
+  async upsertUser(
+    session: AuthSession,
+    user: {
+      originalName?: string;
+      name: string;
+      role: UserRole;
+      grade: number | null;
+      classNum: number | null;
+      pin?: string;
+      status?: UserStatus;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const cleanName = user.name.trim();
+      if (!cleanName) throw new Error('성함을 입력해 주세요.');
+      const lookupName = (user.originalName || cleanName).trim();
+      const existing = mockDb.users.find((u) => u.name === lookupName);
+      const now = new Date().toISOString();
+
+      if (existing) {
+        if (cleanName !== lookupName && mockDb.users.some((u) => u.name === cleanName)) {
+          throw new Error(`이미 등록된 이름입니다: ${cleanName}`);
+        }
+        existing.name = cleanName;
+        existing.role = user.role;
+        existing.grade = user.role === 'TEACHER' ? user.grade : null;
+        existing.classNum = user.role === 'TEACHER' ? user.classNum : null;
+        if (user.pin?.trim()) existing.pin = user.pin.trim();
+        if (user.status) existing.status = user.status;
+        existing.updatedAt = now;
+        appendMockAudit(
+          session.name,
+          session.role,
+          '계정 정보 수정',
+          `${existing.name} (${existing.role}${existing.grade ? `, ${existing.grade}-${existing.classNum}` : ''})`
+        );
+      } else {
+        if (mockDb.users.some((u) => u.name === cleanName)) {
+          throw new Error(`이미 등록된 이름입니다: ${cleanName}`);
+        }
+        mockDb.users.push({
+          name: cleanName,
+          role: user.role,
+          grade: user.role === 'TEACHER' ? user.grade : null,
+          classNum: user.role === 'TEACHER' ? user.classNum : null,
+          pin: user.pin?.trim() || '0000',
+          status: user.status || 'ACTIVE',
+          updatedAt: now,
+        });
+        appendMockAudit(
+          session.name,
+          session.role,
+          '계정 추가',
+          `${cleanName} (${user.role})`
+        );
+      }
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'upsertUser',
+      actor: session.name,
+      role: session.role,
+      user,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 계정 상태 정지 / 해제 토글 (ACTIVE <-> SUSPENDED, ADMIN 계정 불가)
+   */
+  async toggleUserStatus(session: AuthSession, targetName: string): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const target = mockDb.users.find((u) => u.name === targetName);
+      if (!target) throw new Error('계정을 찾을 수 없습니다.');
+      if (target.role === 'ADMIN') {
+        throw new Error('최고관리자 계정은 정지할 수 없습니다.');
+      }
+      const nextStatus: UserStatus = target.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED';
+      target.status = nextStatus;
+      target.updatedAt = new Date().toISOString();
+      appendMockAudit(
+        session.name,
+        session.role,
+        nextStatus === 'SUSPENDED' ? '계정 정지' : '계정 정지 해제',
+        `${targetName} (${target.role}) → ${nextStatus}`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'toggleUserStatus',
+      actor: session.name,
+      role: session.role,
+      targetName,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: PIN 초기화
+   */
+  async resetUserPin(
+    session: AuthSession,
+    targetName: string,
+    newPin: string
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const target = mockDb.users.find((u) => u.name === targetName);
+      if (!target) throw new Error('계정을 찾을 수 없습니다.');
+      target.pin = newPin.trim();
+      target.updatedAt = new Date().toISOString();
+      appendMockAudit(
+        session.name,
+        session.role,
+        'PIN 초기화',
+        `${targetName} 계정 PIN 재설정 완료`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'resetUserPin',
+      actor: session.name,
+      role: session.role,
+      targetName,
+      newPin,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 계정 삭제
+   */
+  async deleteUser(session: AuthSession, targetName: string): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const idx = mockDb.users.findIndex((u) => u.name === targetName);
+      if (idx < 0) throw new Error('계정을 찾을 수 없습니다.');
+      if (mockDb.users[idx].role === 'ADMIN') {
+        throw new Error('최고관리자 계정은 삭제할 수 없습니다.');
+      }
+      mockDb.users.splice(idx, 1);
+      appendMockAudit(session.name, session.role, '계정 삭제', targetName);
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'deleteUser',
+      actor: session.name,
+      role: session.role,
+      targetName,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 안전한 CSV Diff 확정 반영 (신규/변경만 병합, 누락 기기 자동 삭제 안 함)
+   */
+  async applyCsvDiff(
+    session: AuthSession,
+    params: { added: DeviceRecord[]; modified: DeviceRecord[] }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      for (const mod of params.modified) {
+        const idx = mockDb.devices.findIndex((d) => d.deviceId === mod.deviceId);
+        if (idx >= 0) {
+          mockDb.devices[idx] = { ...mod, components: { ...mod.components } };
+        }
+      }
+      for (const add of params.added) {
+        mockDb.devices.push({ ...add, components: { ...add.components } });
+      }
+      appendMockAudit(
+        session.name,
+        session.role,
+        'CSV Diff 일괄 반영',
+        `신규 ${params.added.length}건, 정보·IP 변경 ${params.modified.length}건 반영`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'applyCsvDiff',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 학년도 전환(Rollover) — 기기 마스터·IP 유지, 배정 정보만 초기화
+   */
+  async rolloverAcademicYear(session: AuthSession): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      for (const d of mockDb.devices) {
+        d.grade = null;
+        d.classNum = null;
+        d.studentNo = null;
+        d.studentId = '';
+        d.studentName = '';
+        d.enrollmentStatus = '';
+      }
+      appendMockAudit(
+        session.name,
+        session.role,
+        '학년도 전환(Rollover)',
+        `총 ${mockDb.devices.length}대 배정 정보 초기화 (기기 마스터·무선IP 유지)`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'rolloverAcademicYear',
+      actor: session.name,
+      role: session.role,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 수동 백업 실행 (1시간 쿨다운 강제)
+   */
+  async runManualBackup(session: AuthSession): Promise<{ snapshot: AppDataSnapshot; message: string }> {
+    if (!GAS_API_URL) {
+      const folderId = mockDb.config.BACKUP_FOLDER_ID?.trim();
+      if (!folderId) {
+        throw new Error('Config에 BACKUP_FOLDER_ID가 설정되지 않았습니다.');
+      }
+      const now = Date.now();
+      const last = mockDb.config.LAST_MANUAL_BACKUP_AT
+        ? new Date(mockDb.config.LAST_MANUAL_BACKUP_AT).getTime()
+        : 0;
+      if (last && now - last < MANUAL_BACKUP_COOLDOWN_MS) {
+        const remainMin = Math.ceil((MANUAL_BACKUP_COOLDOWN_MS - (now - last)) / 60000);
+        throw new Error(`수동 백업은 1시간 쿨다운이 적용됩니다. 약 ${remainMin}분 후 다시 시도해 주세요.`);
+      }
+      const iso = new Date(now).toISOString();
+      mockDb.config.LAST_MANUAL_BACKUP_AT = iso;
+      const fileName = `디벗On_BACKUP_${iso.slice(0, 10).replace(/-/g, '')}`;
+      appendMockAudit(
+        session.name,
+        session.role,
+        '수동 백업 실행',
+        `${fileName} → 폴더ID(${folderId})`
+      );
+      bumpMockVersion();
+      const snapshot = await this.fetchBootstrap(true);
+      return { snapshot, message: `${fileName} 백업이 완료되었습니다.` };
+    }
+
+    const res = await postGas<{ fileName?: string }>({
+      action: 'manualBackup',
+      actor: session.name,
+      role: session.role,
+    });
+    const snapshot = res.data ?? (await this.fetchBootstrap(true));
+    return {
+      snapshot,
+      message: `${res.result?.fileName || '백업 파일'} 생성이 완료되었습니다.`,
+    };
+  },
+
+  /**
+   * 관리자: Config 값 수정 (BACKUP_FOLDER_ID 등)
+   */
+  async updateConfig(
+    session: AuthSession,
+    key: string,
+    value: string
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      mockDb.config[key] = value.trim();
+      appendMockAudit(session.name, session.role, '시스템 설정 변경', `${key} 업데이트`);
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateConfig',
+      actor: session.name,
+      role: session.role,
+      key,
+      value,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 학생 명렬표: 전입생 추가 또는 기존 학생 정보 수정 (연결된 기기 자동 동기화)
+   */
+  async upsertStudent(
+    session: AuthSession,
+    params: {
+      originalStudentId?: string;
+      student: Omit<StudentRecord, 'statusUpdatedAt'>;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const now = new Date().toISOString();
+      const targetKey = params.originalStudentId || params.student.studentId;
+      const existing = mockDb.students.find((s) => s.studentId === targetKey);
+
+      if (existing) {
+        const prevId = existing.studentId;
+        existing.studentId = params.student.studentId.trim();
+        existing.grade = params.student.grade;
+        existing.classNum = params.student.classNum;
+        existing.studentNo = params.student.studentNo;
+        existing.name = params.student.name.trim();
+        existing.status = params.student.status;
+        existing.note = params.student.note.trim();
+        existing.statusUpdatedAt = now;
+
+        // 해당 학생에게 배정된 기기 정보 동기화
+        for (const d of mockDb.devices) {
+          if (d.studentId === prevId) {
+            d.studentId = existing.studentId;
+            d.grade = existing.grade;
+            d.classNum = existing.classNum;
+            d.studentNo = existing.studentNo;
+            d.studentName = existing.name;
+            d.enrollmentStatus = existing.status;
+          }
+        }
+
+        appendMockAudit(
+          session.name,
+          session.role,
+          '학생 명렬 정보 수정',
+          `${existing.studentId} ${existing.name} (${existing.grade}-${existing.classNum}-${existing.studentNo}, ${existing.status})`
+        );
+      } else {
+        if (mockDb.students.some((s) => s.studentId === params.student.studentId.trim())) {
+          throw new Error(`이미 등록된 학번입니다: ${params.student.studentId}`);
+        }
+        mockDb.students.push({
+          ...params.student,
+          studentId: params.student.studentId.trim(),
+          name: params.student.name.trim(),
+          note: params.student.note.trim(),
+          statusUpdatedAt: now,
+        });
+        appendMockAudit(
+          session.name,
+          session.role,
+          '전입생 추가',
+          `${params.student.grade}학년 ${params.student.classNum}반 ${params.student.studentNo}번 ${params.student.name} (학번 ${params.student.studentId})`
+        );
+      }
+
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'upsertStudent',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 학생 학적상태 변경 (전출 / 자퇴 / 재학 복구 — 영구 삭제 없음)
+   */
+  async updateStudentStatus(
+    session: AuthSession,
+    params: {
+      studentId: string;
+      status: EnrollmentStatus;
+      note?: string;
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const target = mockDb.students.find((s) => s.studentId === params.studentId);
+      if (!target) throw new Error('학생을 찾을 수 없습니다.');
+      const prevStatus = target.status;
+      target.status = params.status;
+      target.statusUpdatedAt = new Date().toISOString();
+      if (params.note !== undefined) {
+        target.note = params.note.trim();
+      }
+
+      // 연결된 기기의 학적상태 실시간 반영
+      for (const d of mockDb.devices) {
+        if (d.studentId === target.studentId) {
+          d.enrollmentStatus = target.status;
+        }
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        `학생 학적 변경(${params.status})`,
+        `${target.studentId} ${target.name}: ${prevStatus} → ${params.status}${target.note ? ` (${target.note})` : ''}`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateStudentStatus',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 신학기 마법사: 학년 진급(1→2, 2→3) · 3학년 졸업(비활성) · 반 변경 일괄 정리
+   */
+  async runNewSemesterWizard(
+    session: AuthSession,
+    params: {
+      promoteGrades: boolean;
+      classShiftMap: Record<string, number>; // e.g. { "1-1": 1, "1-2": 2 }
+      graduateThirdGrade: boolean;
+    }
+  ): Promise<{ snapshot: AppDataSnapshot; promotedCount: number; graduatedCount: number }> {
+    if (!GAS_API_URL) {
+      const now = new Date().toISOString();
+      let promotedCount = 0;
+      let graduatedCount = 0;
+
+      const orderedStudents = [...mockDb.students].sort((a, b) => b.grade - a.grade);
+
+      for (const s of orderedStudents) {
+        if (s.status !== '재학') continue;
+
+        if (s.grade === 3 && params.graduateThirdGrade) {
+          s.status = '전출';
+          s.note = s.note ? `${s.note} / 졸업(신학기 정리)` : '졸업(신학기 정리)';
+          s.statusUpdatedAt = now;
+          graduatedCount++;
+          for (const d of mockDb.devices) {
+            if (d.studentId === s.studentId) {
+              d.enrollmentStatus = '전출';
+            }
+          }
+          continue;
+        }
+
+        const oldId = s.studentId;
+        const oldClassKey = `${s.grade}-${s.classNum}`;
+        const nextGrade = params.promoteGrades && s.grade < 3 ? s.grade + 1 : s.grade;
+        const nextClass = params.classShiftMap[oldClassKey] ?? s.classNum;
+        const nextStudentId = `${nextGrade}${String(nextClass).padStart(2, '0')}${String(s.studentNo).padStart(2, '0')}`;
+
+        s.grade = nextGrade;
+        s.classNum = nextClass;
+        s.studentId = nextStudentId;
+        s.statusUpdatedAt = now;
+        promotedCount++;
+
+        for (const d of mockDb.devices) {
+          if (d.studentId === oldId) {
+            d.grade = nextGrade;
+            d.classNum = nextClass;
+            d.studentId = nextStudentId;
+            d.enrollmentStatus = '재학';
+          }
+        }
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '신학기 마법사 실행',
+        `진급·반편성 ${promotedCount}명, 3학년 졸업 정리 ${graduatedCount}명`
+      );
+      bumpMockVersion();
+      const snapshot = await this.fetchBootstrap(true);
+      return { snapshot, promotedCount, graduatedCount };
+    }
+
+    const res = await postGas<{ promotedCount?: number; graduatedCount?: number }>({
+      action: 'runNewSemesterWizard',
+      actor: session.name,
+      role: session.role,
+      ...params,
+    });
+    const snapshot = res.data ?? (await this.fetchBootstrap(true));
+    return {
+      snapshot,
+      promotedCount: res.result?.promotedCount ?? 0,
+      graduatedCount: res.result?.graduatedCount ?? 0,
+    };
+  },
+
+  /**
+   * 관리자: 기기 모델(규격) 등록 또는 수정 (연결된 기기 규격 정보 자동 동기화)
+   */
+  async upsertDeviceModel(
+    session: AuthSession,
+    model: DeviceModelRecord
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const cleanId = model.id.trim() || `MDL-${model.purchaseYear || '2026'}-${Date.now().toString(36).toUpperCase()}`;
+      const existing = mockDb.deviceModels.find((m) => m.id === cleanId);
+      const normalized: DeviceModelRecord = {
+        id: cleanId,
+        deviceType: model.deviceType.trim() || '태블릿',
+        brand: model.brand.trim(),
+        manufacturer: model.manufacturer.trim(),
+        modelName: model.modelName.trim(),
+        purchaseYear: model.purchaseYear ?? null,
+        defaultComponents: model.defaultComponents.map((c) => c.trim()).filter(Boolean),
+        note: model.note.trim(),
+      };
+
+      if (existing) {
+        Object.assign(existing, normalized);
+        // 연결된 기기 마스터 스펙 동기화
+        for (const d of mockDb.devices) {
+          if (d.modelId === cleanId) {
+            d.deviceType = normalized.deviceType;
+            d.brand = normalized.brand;
+            d.manufacturer = normalized.manufacturer;
+            d.modelName = normalized.modelName;
+            d.purchaseYear = normalized.purchaseYear;
+          }
+        }
+        appendMockAudit(
+          session.name,
+          session.role,
+          '기기 모델 수정',
+          `${normalized.id}: ${normalized.manufacturer} ${normalized.brand} ${normalized.modelName} (${normalized.purchaseYear ?? '-'}년형)`
+        );
+      } else {
+        mockDb.deviceModels.unshift(normalized);
+        appendMockAudit(
+          session.name,
+          session.role,
+          '기기 모델 등록',
+          `${normalized.id}: ${normalized.manufacturer} ${normalized.brand} ${normalized.modelName} (${normalized.purchaseYear ?? '-'}년형)`
+        );
+      }
+
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'upsertDeviceModel',
+      actor: session.name,
+      role: session.role,
+      model,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 기기 모델 삭제 (연결된 기기가 있을 경우 차단 및 경고)
+   */
+  async deleteDeviceModel(
+    session: AuthSession,
+    modelId: string
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const idx = mockDb.deviceModels.findIndex((m) => m.id === modelId);
+      if (idx < 0) throw new Error('기기 모델을 찾을 수 없습니다.');
+      const usedCount = mockDb.devices.filter((d) => d.modelId === modelId).length;
+      if (usedCount > 0) {
+        throw new Error(
+          `사용 중인 기기 ${usedCount}대 있음 — 연결된 기기의 모델을 먼저 변경해 주세요.`
+        );
+      }
+      const removed = mockDb.deviceModels[idx];
+      mockDb.deviceModels.splice(idx, 1);
+      appendMockAudit(
+        session.name,
+        session.role,
+        '기기 모델 삭제',
+        `${removed.id} (${removed.modelName})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'deleteDeviceModel',
+      actor: session.name,
+      role: session.role,
+      modelId,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 충전함 등록 또는 수정
+   */
+  async upsertCharger(
+    session: AuthSession,
+    charger: ChargerRecord & { originalChargerId?: string }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const cleanId = charger.chargerId.trim();
+      if (!cleanId) throw new Error('충전함 관리번호를 입력해 주세요.');
+      const lookupId = (charger.originalChargerId || cleanId).trim();
+      const existing = mockDb.chargers.find((c) => c.chargerId === lookupId);
+
+      const normalized: ChargerRecord = {
+        chargerId: cleanId,
+        purchaseYear: charger.purchaseYear ?? null,
+        chargerType: charger.chargerType.trim() || '이동형 카트',
+        manufacturer: charger.manufacturer.trim(),
+        modelName: charger.modelName.trim(),
+        capacity: Number(charger.capacity) || 0,
+        location: charger.location,
+        grade: charger.location === '교실' ? charger.grade : null,
+        classNum: charger.location === '교실' ? charger.classNum : null,
+        status: charger.status,
+        note: charger.note.trim(),
+      };
+
+      if (existing) {
+        if (cleanId !== lookupId && mockDb.chargers.some((c) => c.chargerId === cleanId)) {
+          throw new Error(`이미 등록된 충전함 관리번호입니다: ${cleanId}`);
+        }
+        Object.assign(existing, normalized);
+        appendMockAudit(
+          session.name,
+          session.role,
+          '충전함 정보 수정',
+          `${normalized.chargerId} (${normalized.manufacturer} ${normalized.modelName}, ${
+            normalized.location === '교실'
+              ? `${normalized.grade}-${normalized.classNum}`
+              : normalized.location
+          }, ${normalized.status})`
+        );
+      } else {
+        if (mockDb.chargers.some((c) => c.chargerId === cleanId)) {
+          throw new Error(`이미 등록된 충전함 관리번호입니다: ${cleanId}`);
+        }
+        mockDb.chargers.unshift(normalized);
+        appendMockAudit(
+          session.name,
+          session.role,
+          '충전함 등록',
+          `${normalized.chargerId} (${normalized.purchaseYear ?? '-'}년형 ${normalized.manufacturer} ${normalized.modelName})`
+        );
+      }
+
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'upsertCharger',
+      actor: session.name,
+      role: session.role,
+      charger,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 충전함 삭제
+   */
+  async deleteCharger(
+    session: AuthSession,
+    chargerId: string
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      const idx = mockDb.chargers.findIndex((c) => c.chargerId === chargerId);
+      if (idx < 0) throw new Error('충전함을 찾을 수 없습니다.');
+      const removed = mockDb.chargers[idx];
+      mockDb.chargers.splice(idx, 1);
+      appendMockAudit(
+        session.name,
+        session.role,
+        '충전함 삭제',
+        `${removed.chargerId} (${removed.manufacturer} ${removed.modelName})`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'deleteCharger',
+      actor: session.name,
+      role: session.role,
+      chargerId,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 배부 정책(DISTRIBUTION_MODE) 및 학급별 대상 설정(ClassSettings) 저장
+   */
+  async saveDistributionPolicy(
+    session: AuthSession,
+    params: {
+      distributionMode: DistributionMode;
+      classSettings: ClassSettingRecord[];
+    }
+  ): Promise<AppDataSnapshot> {
+    if (!GAS_API_URL) {
+      mockDb.config.DISTRIBUTION_MODE = params.distributionMode;
+      mockDb.classSettings = params.classSettings.map((cs) => ({
+        ...cs,
+        note: cs.note.trim(),
+      }));
+      const targetCount = mockDb.classSettings.filter((cs) =>
+        params.distributionMode === 'ALL'
+          ? true
+          : params.distributionMode === 'FRESHMAN_ONLY'
+          ? cs.grade === 1
+          : cs.isTargetClass
+      ).length;
+      appendMockAudit(
+        session.name,
+        session.role,
+        '배부 정책·대상 학급 변경',
+        `모드=${params.distributionMode}, 대상 ${targetCount}/${mockDb.classSettings.length}학급`
+      );
+      bumpMockVersion();
+      return this.fetchBootstrap(true);
+    }
+
+    const res = await postGas({
+      action: 'updateDistributionPolicy',
+      actor: session.name,
+      role: session.role,
+      distributionMode: params.distributionMode,
+      classSettings: params.classSettings,
+    });
+    return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 테스트용 데모 데이터 초기화 (개발/테스트 편의용)
+   */
+  resetDemoState(): void {
+    mockDb = createInitialMockState();
+    clearPersistedSnapshotCache();
+  },
+};

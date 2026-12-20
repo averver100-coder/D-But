@@ -1,0 +1,6 @@
+{
+  "name": "디벗On v2 - 상일미디어고 스마트기기·IP 통합 관리",
+  "description": "상일미디어고등학교 스마트기기(디벗) 및 무선 네트워크(IP/ID/PW) 통합 관리, 반별 점검, 기기 교체 승계, 이슈 추적 시스템",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

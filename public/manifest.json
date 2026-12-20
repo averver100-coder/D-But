@@ -1,0 +1,25 @@
+{
+  "id": "/",
+  "name": "디벗On - 스마트기기·무선IP 통합 관리",
+  "short_name": "디벗On",
+  "description": "상일미디어고등학교 스마트기기(디벗) 및 무선 네트워크(IP/ID/PW) 통합 관리 웹앱",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#060b16",
+  "background_color": "#060b16",
+  "icons": [
+    {
+      "src": "/dibeotOn-logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/dibeotOn-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
