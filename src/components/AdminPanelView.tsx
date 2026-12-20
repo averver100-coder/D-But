@@ -43,6 +43,7 @@ import {
   UserRole,
 } from '../types';
 import { gasApi } from '../services/gasApi';
+import { getSavedAdminSubTab, saveAdminSubTab } from '../utils/authSessionStorage';
 import { formatShortDate } from '../utils/classAggregator';
 import { isDeviceInTargetScope } from '../utils/ipValidation';
 import { DeviceModelManager } from './DeviceModelManager';
@@ -83,8 +84,7 @@ interface AdminPanelViewProps {
 
 type AdminSubTab = 'policy' | 'models' | 'chargers' | 'accounts' | 'backup' | 'audit';
 
-const ADMIN_SUBTAB_STORAGE_KEY = 'dibeoton_admin_subtab_v1';
-const VALID_ADMIN_SUBTABS: AdminSubTab[] = [
+const VALID_ADMIN_SUBTABS: readonly AdminSubTab[] = [
   'policy',
   'models',
   'chargers',
@@ -92,17 +92,6 @@ const VALID_ADMIN_SUBTABS: AdminSubTab[] = [
   'backup',
   'audit',
 ];
-
-function loadStoredAdminSubTab(): AdminSubTab {
-  if (typeof window === 'undefined' || !window.sessionStorage) return 'policy';
-  try {
-    const saved = window.sessionStorage.getItem(ADMIN_SUBTAB_STORAGE_KEY) as AdminSubTab | null;
-    if (saved && VALID_ADMIN_SUBTABS.includes(saved)) return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return 'policy';
-}
 
 const GAS_WEB_APP_URL =
   (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
@@ -154,15 +143,12 @@ export function AdminPanelView({
   onRefreshData,
   refreshingData = false,
 }: AdminPanelViewProps) {
-  const [subTab, setSubTab] = useState<AdminSubTab>(() => loadStoredAdminSubTab());
+  const [subTab, setSubTab] = useState<AdminSubTab>(() =>
+    getSavedAdminSubTab(VALID_ADMIN_SUBTABS, 'policy')
+  );
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.sessionStorage) return;
-    try {
-      window.sessionStorage.setItem(ADMIN_SUBTAB_STORAGE_KEY, subTab);
-    } catch {
-      // ignore storage errors
-    }
+    saveAdminSubTab(subTab);
   }, [subTab]);
 
   // Account Create / Edit Modal

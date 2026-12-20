@@ -18,6 +18,7 @@ export interface AuthSession {
   role: UserRole;
   grade: number | null;
   classNum: number | null;
+  token?: string;
 }
 
 export type DeviceLocation = '교실' | '보관' | '수리';

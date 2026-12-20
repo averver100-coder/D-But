@@ -6,12 +6,13 @@ import { gasApi, isLiveGasConnected } from '../services/gasApi';
 interface AdminLoginModalProps {
   open: boolean;
   onClose: () => void;
-  onSuccess: (session: AuthSession) => void;
+  onSuccess: (session: AuthSession, options?: { rememberMe?: boolean }) => void;
 }
 
 export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalProps) {
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
@@ -23,6 +24,7 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
     if (open) {
       setPin('');
       setShowPin(false);
+      setRememberMe(true);
       setError('');
       setShaking(false);
       isSubmittingRef.current = false;
@@ -67,7 +69,7 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
 
     try {
       const session = await gasApi.loginWithPin({ role: 'ADMIN', pin: cleanPin });
-      onSuccess(session);
+      onSuccess(session, { rememberMe });
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '관리자 PIN이 일치하지 않습니다.');
@@ -179,6 +181,22 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
               </button>
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-center justify-between gap-2 px-1 text-xs text-slate-300 select-none">
+            <span className="inline-flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                disabled={isSubmitting}
+                className="h-4 w-4 rounded border-slate-600 bg-[#080f1e] accent-amber-400"
+              />
+              <span className="font-medium text-slate-200">로그인 상태 유지 (7일)</span>
+            </span>
+            {!rememberMe && (
+              <span className="text-[11px] text-slate-400">창 닫으면 자동 로그아웃</span>
+            )}
+          </label>
 
           {error && (
             <p

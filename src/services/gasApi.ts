@@ -22,6 +22,7 @@ import {
   UserStatus,
 } from '../types';
 import { detectFleetIpAnomalies, isDeviceInTargetScope } from '../utils/ipValidation';
+import { isAuthFailureMessage } from '../utils/authSessionStorage';
 
 const GAS_API_URL = (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
 const REQUEST_TIMEOUT_MS = 20_000; // 20초 타임아웃
@@ -30,6 +31,14 @@ const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
 const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v1';
 
 export const isLiveGasConnected = Boolean(GAS_API_URL);
+
+let onAuthFailureHandler: ((reason: string) => void) | null = null;
+
+export function registerAuthFailureHandler(
+  handler: ((reason: string) => void) | null
+): void {
+  onAuthFailureHandler = handler;
+}
 
 interface StoredSnapshotCache {
   mode: 'live' | 'mock';
@@ -177,6 +186,13 @@ async function fetchWithTimeoutAndRetry<T>(
       window.clearTimeout(timeoutId);
 
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          const authMsg = `HTTP ${response.status}: 인증이 만료되었거나 권한이 없습니다.`;
+          onAuthFailureHandler?.(authMsg);
+          const authErr = new Error(authMsg) as Error & { noRetry?: boolean };
+          authErr.noRetry = true;
+          throw authErr;
+        }
         throw new Error(`HTTP ${response.status}: 서버 응답 오류`);
       }
 
@@ -185,6 +201,9 @@ async function fetchWithTimeoutAndRetry<T>(
     } catch (err) {
       window.clearTimeout(timeoutId);
       lastError = err;
+      if ((err as { noRetry?: boolean })?.noRetry) {
+        throw err;
+      }
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
       if (attempt < MAX_RETRIES) {
         await new Promise((r) => window.setTimeout(r, 400));
@@ -302,7 +321,11 @@ async function postGas<TResult = Record<string, unknown>>(
   });
 
   if (!res.ok) {
-    throw new Error(res.error || '요청 처리 중 오류가 발생했습니다.');
+    const errMsg = res.error || '요청 처리 중 오류가 발생했습니다.';
+    if (isAuthFailureMessage(errMsg)) {
+      onAuthFailureHandler?.(errMsg);
+    }
+    throw new Error(errMsg);
   }
 
   if (res.data) {

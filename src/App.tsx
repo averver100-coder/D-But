@@ -19,7 +19,15 @@ import {
   UserRecord,
   UserRole,
 } from './types';
-import { gasApi } from './services/gasApi';
+import { gasApi, registerAuthFailureHandler } from './services/gasApi';
+import {
+  clearSavedAdminSubTab,
+  clearSession,
+  getSavedActiveTab,
+  getSavedSession,
+  saveActiveTab,
+  saveSession,
+} from './utils/authSessionStorage';
 import { detectFleetIpAnomalies } from './utils/ipValidation';
 import { buildClassSummaries } from './utils/classAggregator';
 import { LoginView } from './components/LoginView';
@@ -65,83 +73,6 @@ function getAllowedTabs(role: UserRole): NavTabDef[] {
   ];
 }
 
-const SESSION_STORAGE_KEY = 'dibeoton_auth_session_v1';
-const ACTIVE_TAB_STORAGE_KEY = 'dibeoton_active_tab_v1';
-export const ADMIN_SUBTAB_STORAGE_KEY = 'dibeoton_admin_subtab_v1';
-
-const VALID_ROLES: UserRole[] = ['TEACHER', 'TUTOR', 'ADMIN'];
-
-function loadStoredSession(): AuthSession | null {
-  if (typeof window === 'undefined' || !window.sessionStorage) return null;
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthSession>;
-    const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
-    const role = parsed?.role;
-    if (!name || !role || !VALID_ROLES.includes(role)) return null;
-    const grade =
-      typeof parsed.grade === 'number' && Number.isFinite(parsed.grade)
-        ? parsed.grade
-        : null;
-    const classNum =
-      typeof parsed.classNum === 'number' && Number.isFinite(parsed.classNum)
-        ? parsed.classNum
-        : null;
-    return { name, role, grade, classNum };
-  } catch {
-    return null;
-  }
-}
-
-function saveStoredSession(nextSession: AuthSession): void {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  try {
-    const safePayload: AuthSession = {
-      name: nextSession.name,
-      role: nextSession.role,
-      grade: nextSession.grade ?? null,
-      classNum: nextSession.classNum ?? null,
-    };
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(safePayload));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function loadStoredActiveTab(currentSession: AuthSession): ActiveTab {
-  const fallback = getDefaultTab(currentSession.role);
-  if (typeof window === 'undefined' || !window.sessionStorage) return fallback;
-  try {
-    const saved = window.sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as ActiveTab | null;
-    if (!saved) return fallback;
-    const allowed = getAllowedTabs(currentSession.role);
-    return allowed.some((t) => t.id === saved) ? saved : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function saveStoredActiveTab(tab: ActiveTab): void {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  try {
-    window.sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tab);
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function clearStoredSessionState(): void {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  try {
-    window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    window.sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
-    window.sessionStorage.removeItem(ADMIN_SUBTAB_STORAGE_KEY);
-  } catch {
-    // ignore storage errors
-  }
-}
-
 function getDefaultTab(role: UserRole): ActiveTab {
   if (role === 'TEACHER') return 'my-class';
   if (role === 'TUTOR') return 'inspection';
@@ -173,10 +104,14 @@ async function copyToClipboard(text: string): Promise<void> {
 
 export default function App() {
   const [loginUsers, setLoginUsers] = useState<UserRecord[]>([]);
-  const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession());
+  const [session, setSession] = useState<AuthSession | null>(() => getSavedSession());
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
-    const restored = loadStoredSession();
-    return restored ? loadStoredActiveTab(restored) : 'dashboard';
+    const restored = getSavedSession();
+    if (!restored) return 'dashboard';
+    return getSavedActiveTab(
+      getAllowedTabs(restored.role).map((t) => t.id),
+      getDefaultTab(restored.role)
+    );
   });
   const [data, setData] = useState<AppDataSnapshot | null>(() =>
     gasApi.getCachedSnapshot()
@@ -273,19 +208,92 @@ export default function App() {
     [showToast]
   );
 
-  // Persist active tab in sessionStorage when logged in
+  const resetSessionToLogin = useCallback(
+    (toastType: 'success' | 'info' | 'error', message: string) => {
+      clearSession();
+      didInitialRestoreSyncRef.current = false;
+      setSession(null);
+      setAdminModalOpen(false);
+      setDetailTarget(null);
+      setIpEditTarget(null);
+      setCreateDeviceOpen(false);
+      setSwapTarget(null);
+      setCsvModalOpen(false);
+      setStudentRosterOpen(false);
+      void refreshLoginUsers();
+      showToast(toastType, message);
+    },
+    [refreshLoginUsers, showToast]
+  );
+
+  // Persist active tab in matching storage (localStorage for 7-day login, sessionStorage otherwise)
   useEffect(() => {
     if (!session) return;
-    saveStoredActiveTab(activeTab);
+    saveActiveTab(activeTab);
   }, [session, activeTab]);
 
-  // On mount with a restored sessionStorage session, load/sync latest snapshot without showing login screen
+  // On mount with a restored session, load/sync latest snapshot without showing login screen
   useEffect(() => {
     if (!session || didInitialRestoreSyncRef.current) return;
     didInitialRestoreSyncRef.current = true;
     const cached = gasApi.getCachedSnapshot();
     void loadAppData(true, Boolean(cached));
   }, [session, loadAppData]);
+
+  // Register global API auth/permission failure handler -> immediately clearSession & return to login
+  useEffect(() => {
+    registerAuthFailureHandler(() => {
+      if (!session) {
+        clearSession();
+        return;
+      }
+      resetSessionToLogin(
+        'error',
+        '인증이 만료되었거나 권한이 변경되어 로그아웃되었습니다. 다시 로그인해 주세요.'
+      );
+    });
+    return () => registerAuthFailureHandler(null);
+  }, [session, resetSessionToLogin]);
+
+  // Re-check 7-day expiration when returning to the tab
+  useEffect(() => {
+    if (!session) return;
+    const verifyNotExpired = () => {
+      if (!getSavedSession()) {
+        resetSessionToLogin(
+          'info',
+          '로그인 유효 기간(7일)이 만료되었습니다. 다시 로그인해 주세요.'
+        );
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        verifyNotExpired();
+      }
+    };
+    window.addEventListener('focus', verifyNotExpired);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', verifyNotExpired);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [session, resetSessionToLogin]);
+
+  // Verify restored/active session against synced user directory (deleted/suspended/role-changed guard)
+  useEffect(() => {
+    if (!session || !data || !Array.isArray(data.users) || data.users.length === 0) return;
+    const matched = data.users.find(
+      (u) => u.name === session.name && u.role === session.role
+    );
+    if (!matched || matched.status === 'SUSPENDED') {
+      resetSessionToLogin(
+        'error',
+        matched?.status === 'SUSPENDED'
+          ? '정지(비활성) 처리된 계정입니다. 다시 로그인해 주세요.'
+          : '유효하지 않은 사용자 세션입니다. 다시 로그인해 주세요.'
+      );
+    }
+  }, [session, data, resetSessionToLogin]);
 
   // Manual data-only refresh (keeps session & current tab intact, forces bootstrap call)
   const handleRefreshData = useCallback(async () => {
@@ -310,17 +318,17 @@ export default function App() {
     }
   }, [showToast]);
 
-  const handleLoginSuccess = (nextSession: AuthSession) => {
+  const handleLoginSuccess = (
+    nextSession: AuthSession,
+    options?: { rememberMe?: boolean }
+  ) => {
+    const rememberMe = options?.rememberMe !== false;
     const defaultTab = getDefaultTab(nextSession.role);
-    // 1) sessionStorage 저장 + 즉시 화면 전환 및 환영 토스트 표시
+    // 1) 7일 만료 세션 저장(localStorage 또는 공용 PC sessionStorage) + 즉시 화면 전환
     didInitialRestoreSyncRef.current = true;
-    saveStoredSession(nextSession);
-    saveStoredActiveTab(defaultTab);
-    try {
-      window.sessionStorage.removeItem(ADMIN_SUBTAB_STORAGE_KEY);
-    } catch {
-      // ignore storage errors
-    }
+    saveSession(nextSession, { rememberMe });
+    saveActiveTab(defaultTab);
+    clearSavedAdminSubTab();
     setSession(nextSession);
     setActiveTab(defaultTab);
     showToast('success', `${getRoleKoreanLabel(nextSession)} 계정으로 로그인했습니다.`);
@@ -338,20 +346,6 @@ export default function App() {
 
     // 3) 버전이 다르거나 사전 조회 진행 중인 경우에만 상단 얇은 동기화 표시와 함께 백그라운드 동기화
     void loadAppData(false, Boolean(cached));
-  };
-
-  const resetSessionToLogin = (toastType: 'success' | 'info', message: string) => {
-    clearStoredSessionState();
-    didInitialRestoreSyncRef.current = false;
-    setSession(null);
-    setDetailTarget(null);
-    setIpEditTarget(null);
-    setCreateDeviceOpen(false);
-    setSwapTarget(null);
-    setCsvModalOpen(false);
-    setStudentRosterOpen(false);
-    void refreshLoginUsers();
-    showToast(toastType, message);
   };
 
   const handleLogout = () => {

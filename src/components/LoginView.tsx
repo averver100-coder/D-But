@@ -23,7 +23,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 
 interface LoginViewProps {
   loginUsers: UserRecord[];
-  onLoginSuccess: (session: AuthSession) => void;
+  onLoginSuccess: (session: AuthSession, options?: { rememberMe?: boolean }) => void;
   onRefreshLoginUsers?: () => Promise<UserRecord[]>;
   onNotify?: (type: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -45,6 +45,7 @@ export function LoginView({
   const [registerPinConfirm, setRegisterPinConfirm] = useState('');
 
   const [showPin, setShowPin] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [shaking, setShaking] = useState(false);
@@ -250,7 +251,7 @@ export function LoginView({
         name: selectedUser.name,
         pin: cleanPin,
       });
-      onLoginSuccess(session);
+      onLoginSuccess(session, { rememberMe });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'PIN 번호가 일치하지 않습니다.');
       setPin('');
@@ -312,7 +313,7 @@ export function LoginView({
         pin: cleanFirst,
         fallbackUser: selectedUser,
       });
-      onLoginSuccess(session);
+      onLoginSuccess(session, { rememberMe });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'PIN 등록 중 오류가 발생했습니다.';
@@ -755,6 +756,22 @@ export function LoginView({
               </div>
             </div>
 
+            <label className="mt-3 flex cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-0.5 text-xs text-slate-300 select-none">
+              <span className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  disabled={isSubmitting}
+                  className="h-4 w-4 rounded border-slate-600 bg-[#080f1e] accent-sky-400"
+                />
+                <span className="font-medium text-slate-200">로그인 상태 유지 (7일)</span>
+              </span>
+              {!rememberMe && (
+                <span className="text-[11px] text-slate-400">창 닫으면 자동 로그아웃</span>
+              )}
+            </label>
+
             {error && (
               <p
                 role="alert"
@@ -867,6 +884,22 @@ export function LoginView({
                 </button>
               </div>
             </div>
+
+            <label className="mt-3 flex cursor-pointer items-center justify-between gap-2 rounded-lg px-1 py-0.5 text-xs text-slate-300 select-none">
+              <span className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  disabled={isSubmitting}
+                  className="h-4 w-4 rounded border-slate-600 bg-[#080f1e] accent-amber-400"
+                />
+                <span className="font-medium text-slate-200">로그인 상태 유지 (7일)</span>
+              </span>
+              {!rememberMe && (
+                <span className="text-[11px] text-slate-400">창 닫으면 자동 로그아웃</span>
+              )}
+            </label>
 
             {error && (
               <p
