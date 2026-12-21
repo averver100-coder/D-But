@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
+  ArrowUp,
   Check,
   Copy,
   Download,
@@ -10,6 +11,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  Network,
   Pencil,
   Plus,
   QrCode,
@@ -30,6 +32,45 @@ import { matchKoreanName } from '../utils/koreanChosung';
 import { IpWarningBadges } from './IpWarningBadges';
 
 export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare';
+
+const COMMON_NETWORK_ITEMS = [
+  { key: 'subnet', label: '서브넷 마스크', value: '255.255.252.0' },
+  { key: 'gateway', label: '게이트웨이', value: '10.248.171.254' },
+  { key: 'dns', label: 'DNS', value: '168.126.63.1' },
+] as const;
+
+async function copyTextSafe(text: string): Promise<void> {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  document.body.removeChild(ta);
+}
+
+function matchIpQuery(ip: string | null | undefined, rawQuery: string): boolean {
+  const normalizedIp = String(ip ?? '')
+    .trim()
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (!normalizedIp) return false;
+
+  const normalizedQuery = rawQuery
+    .trim()
+    .replace(/[。．]/g, '.')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (!normalizedQuery) return true;
+
+  // 전체 IP(10.248.170.61), 점 포함 부분(170.61, .61, 10.248.170.), 끝자리(61, 121) 모두 포함 매칭
+  return normalizedIp.includes(normalizedQuery);
+}
 
 function getDisplayDeviceType(d: DeviceRecord): string {
   const raw = d as DeviceRecord & Record<string, unknown>;
@@ -88,13 +129,15 @@ export function DevicesView({
   const [query, setQuery] = useState(initialQuery);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Common Wi-Fi card state
+  // Common Wi-Fi & Network Info state
   const [showWifiPw, setShowWifiPw] = useState(false);
   const [copiedCommonWifi, setCopiedCommonWifi] = useState(false);
+  const [copiedNetKey, setCopiedNetKey] = useState<string | null>(null);
   const [editingWifi, setEditingWifi] = useState(false);
   const [draftWifiId, setDraftWifiId] = useState(commonWifiId);
   const [draftWifiPw, setDraftWifiPw] = useState(commonWifiPw);
   const [savingWifi, setSavingWifi] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
     setDraftWifiId(commonWifiId);
@@ -108,6 +151,20 @@ export function DevicesView({
   useEffect(() => {
     setQuery(initialQuery);
   }, [initialQuery]);
+
+  useEffect(() => {
+    const handleScroll = () => {
+      const scrollTop =
+        window.scrollY ||
+        document.documentElement.scrollTop ||
+        document.body.scrollTop ||
+        0;
+      setShowScrollTop(scrollTop >= 280);
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   const availableYears = useMemo(() => {
     const years = Array.from(
@@ -157,7 +214,8 @@ export function DevicesView({
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const trimmedQuery = query.trim();
+    const q = trimmedQuery.toLowerCase();
     return devices
       .filter((d) => {
         const displayType = getDisplayDeviceType(d);
@@ -180,19 +238,21 @@ export function DevicesView({
             ? `${d.grade}-${d.classNum}-${d.studentNo}`
             : '';
         const yearToken = d.purchaseYear ? `${d.purchaseYear}년형` : '';
+        const displayStudentId = getDisplayStudentId(d).toLowerCase();
 
         return (
-          d.deviceId.toLowerCase().includes(q) ||
-          d.serial.toLowerCase().includes(q) ||
+          (d.deviceId || '').toLowerCase().includes(q) ||
+          (d.serial || '').toLowerCase().includes(q) ||
           displayType.toLowerCase().includes(q) ||
           (d.brand || '').toLowerCase().includes(q) ||
           (d.manufacturer || '').toLowerCase().includes(q) ||
           (d.modelName || '').toLowerCase().includes(q) ||
           yearToken.includes(q) ||
-          d.studentId.toLowerCase().includes(q) ||
-          matchKoreanName(d.studentName, query) ||
-          d.enrollmentStatus.toLowerCase().includes(q) ||
-          d.ip.toLowerCase().includes(q) ||
+          (d.studentId || '').toLowerCase().includes(q) ||
+          displayStudentId.includes(q) ||
+          matchKoreanName(d.studentName || '', trimmedQuery) ||
+          (d.enrollmentStatus || '').toLowerCase().includes(q) ||
+          matchIpQuery(d.ip, trimmedQuery) ||
           (d.note || '').toLowerCase().includes(q) ||
           classToken.includes(q) ||
           classNoToken.includes(q)
@@ -244,6 +304,37 @@ export function DevicesView({
     onCopyCommonWifi();
     setCopiedCommonWifi(true);
     window.setTimeout(() => setCopiedCommonWifi(false), 1500);
+  };
+
+  const handleCopyNetworkField = async (key: string, label: string, value: string) => {
+    try {
+      await copyTextSafe(value);
+      setCopiedNetKey(key);
+      window.setTimeout(() => {
+        setCopiedNetKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+      onNotify?.('success', `${label} (${value}) 복사되었습니다.`);
+    } catch {
+      onNotify?.('error', '클립보드 복사에 실패했습니다.');
+    }
+  };
+
+  const handleCopyAllNetworkInfo = async () => {
+    const text = COMMON_NETWORK_ITEMS.map((item) => `${item.label}: ${item.value}`).join('\n');
+    try {
+      await copyTextSafe(text);
+      setCopiedNetKey('all');
+      window.setTimeout(() => {
+        setCopiedNetKey((prev) => (prev === 'all' ? null : prev));
+      }, 1500);
+      onNotify?.('success', '공통 네트워크 정보(서브넷·게이트웨이·DNS)가 복사되었습니다.');
+    } catch {
+      onNotify?.('error', '클립보드 복사에 실패했습니다.');
+    }
+  };
+
+  const handleScrollToTop = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSaveCommonWifiSubmit = async (e: React.FormEvent) => {
@@ -466,6 +557,70 @@ export function DevicesView({
         )}
       </section>
 
+      {/* Compact Single-Line Common Network Info Card (Subnet / Gateway / DNS) */}
+      <section
+        aria-label="공통 네트워크 정보"
+        className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 whitespace-nowrap">
+              <Network className="h-3.5 w-3.5 text-indigo-600" />
+              <span>공통 네트워크</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {COMMON_NETWORK_ITEMS.map((item) => {
+                const isCopied = copiedNetKey === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => void handleCopyNetworkField(item.key, item.label, item.value)}
+                    title={`${item.label} 복사 (${item.value})`}
+                    className={`group inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors whitespace-nowrap ${
+                      isCopied
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-950'
+                    }`}
+                  >
+                    <span className="font-medium text-slate-500 group-hover:text-indigo-700">
+                      {item.label}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {item.value}
+                    </span>
+                    {isCopied ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-slate-400 group-hover:text-indigo-600" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyAllNetworkInfo()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-900 whitespace-nowrap shrink-0"
+          >
+            {copiedNetKey === 'all' ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                전체 복사됨
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-slate-500" />
+                전체 복사
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+
       {/* Primary Status Tabs + Multi-Dimensional MDM Filters */}
       <div className="space-y-3">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -493,15 +648,26 @@ export function DevicesView({
             ))}
           </div>
 
-          <div className="relative lg:w-96">
+          <div className="relative lg:w-[26rem]">
             <QrCode className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="학번, 이름/초성, IP, 관리번호, 시리얼번호 검색"
-              className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3.5 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              placeholder="학번, 이름/초성, IP(예: 61, 170.61), 관리번호, 시리얼 검색"
+              className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-9 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="검색어 지우기"
+                title="검색어 지우기"
+                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -837,6 +1003,24 @@ export function DevicesView({
           </div>
         );
       })()}
+
+      {/* Floating Scroll-to-Top Button */}
+      <button
+        type="button"
+        onClick={handleScrollToTop}
+        aria-label="맨 위로 이동"
+        aria-hidden={!showScrollTop}
+        tabIndex={showScrollTop ? 0 : -1}
+        title="맨 위로 이동"
+        className={`fixed right-5 bottom-6 z-40 inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition-all duration-200 hover:bg-slate-800 hover:shadow-xl active:scale-95 sm:right-8 sm:bottom-8 ${
+          showScrollTop
+            ? 'translate-y-0 opacity-100'
+            : 'pointer-events-none translate-y-2 opacity-0'
+        }`}
+      >
+        <ArrowUp className="h-4 w-4" />
+        <span>Top</span>
+      </button>
     </div>
   );
 }
