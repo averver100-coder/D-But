@@ -28,7 +28,7 @@ const GAS_API_URL = (import.meta.env.VITE_GAS_API_URL as string | undefined)?.tr
 const REQUEST_TIMEOUT_MS = 20_000; // 20초 타임아웃
 const MAX_RETRIES = 1; // 1회 자동 재시도
 const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
-const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v4';
+const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v5';
 
 export const isLiveGasConnected = Boolean(GAS_API_URL);
 

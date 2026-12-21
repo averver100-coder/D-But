@@ -38,7 +38,25 @@ const SHEET_SCHEMAS = {
     'note',
   ],
   ClassSettings: ['key', 'grade', 'classNum', 'hasClassroomPc', 'isTargetClass', 'note'],
-  Devices: ['학번', '이름', 'IP', '관리번호', '시리얼번호', '재학여부', '기기종류', '비고'],
+  Devices: [
+    'deviceId',
+    'serial',
+    'modelId',
+    'deviceType',
+    'purchaseYear',
+    'location',
+    'grade',
+    'classNum',
+    'studentNo',
+    'studentId',
+    'studentName',
+    'enrollmentStatus',
+    'ip',
+    'status',
+    'components',
+    'note',
+    'updatedAt',
+  ],
   Inspections: [
     'inspectedAt',
     'grade',
@@ -509,7 +527,7 @@ function handleChangeOwnPin_(payload) {
 }
 
 function handleCreateDevice_(payload, authUser) {
-  const deviceId = String(payload.deviceId || '').trim();
+  const deviceId = String(payload.deviceId || payload.assetId || '').trim();
   if (!deviceId) throw new Error('관리번호를 입력해 주세요.');
 
   const sheet = getSheet_('Devices');
@@ -524,7 +542,6 @@ function handleCreateDevice_(payload, authUser) {
   }
 
   const headers = rows[0];
-  const colCount = headers.length;
   const idxMap = buildDeviceHeaderIndex_(headers);
   if (idxMap.deviceId !== undefined) {
     for (let r = 1; r < rows.length; r++) {
@@ -534,34 +551,43 @@ function handleCreateDevice_(payload, authUser) {
     }
   }
 
+  const now = new Date().toISOString();
+  const isClassroom = String(payload.location || '교실') === '교실';
+  const resolvedDeviceType = String(
+    payload.deviceType || payload.deviceModel || payload.model || payload.modelName || '태블릿'
+  ).trim();
+
   const newDevice = {
     deviceId: deviceId,
-    serial: String(payload.serial || ''),
-    modelId: String(payload.modelId || ''),
-    purchaseYear: payload.purchaseYear || '',
-    deviceType: String(payload.deviceType || payload.deviceModel || payload.model || payload.modelName || '태블릿'),
-    brand: String(payload.brand || ''),
-    manufacturer: String(payload.manufacturer || ''),
-    modelName: String(payload.modelName || payload.deviceModel || payload.deviceType || ''),
-    location: String(payload.location || '교실'),
-    grade: payload.location === '교실' ? payload.grade || '' : '',
-    classNum: payload.location === '교실' ? payload.classNum || '' : '',
-    studentNo: payload.location === '교실' ? payload.studentNo || '' : '',
-    studentId: payload.location === '교실' ? String(payload.studentId || '') : '',
-    studentName: payload.location === '교실' ? String(payload.studentName || '') : '',
-    enrollmentStatus: payload.location === '교실' ? String(payload.enrollmentStatus || '재학') : '',
+    serial: String(payload.serial || payload.serialNumber || '').trim(),
+    modelId: String(payload.modelId || '').trim(),
+    purchaseYear: sanitizePurchaseYearGas_(payload.purchaseYear),
+    deviceType: resolvedDeviceType,
+    brand: String(payload.brand || '').trim(),
+    manufacturer: String(payload.manufacturer || '').trim(),
+    modelName: String(payload.modelName || resolvedDeviceType).trim(),
+    location: String(payload.location || '교실').trim(),
+    grade: isClassroom ? payload.grade || '' : '',
+    classNum: isClassroom ? payload.classNum || '' : '',
+    studentNo: isClassroom ? payload.studentNo || '' : '',
+    studentId: isClassroom ? String(payload.studentId || '').trim() : '',
+    studentName: isClassroom ? String(payload.studentName || payload.name || '').trim() : '',
+    enrollmentStatus: isClassroom
+      ? String(payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : '재학').trim()
+      : '',
     ip: String(payload.ip || '').trim(),
-    status: '정상',
-    components: payload.components || { pen: true, case: true, charger: true, handedOut: payload.location === '교실' },
-    note: String(payload.note || ''),
+    status: String(payload.status || '정상').trim(),
+    components: payload.components || { pen: true, case: true, charger: true, handedOut: isClassroom },
+    note: String(payload.note !== undefined ? payload.note : payload.notes || payload.memo || '').trim(),
+    updatedAt: now,
   };
 
   const nextRow = Math.max(rows.length, 1) + 1;
-  const alignedRow = deviceToAlignedRow_(newDevice, colCount, idxMap, null);
+  const alignedRow = buildDeviceRowByHeaders_(headers, newDevice, null, now);
   if (idxMap.studentId !== undefined) {
     sheet.getRange(nextRow, idxMap.studentId + 1).setNumberFormat('@');
   }
-  sheet.getRange(nextRow, 1, 1, colCount).setValues([alignedRow]);
+  sheet.getRange(nextRow, 1, 1, headers.length).setValues([alignedRow]);
   appendAuditLog_(
     authUser.name,
     authUser.role,
@@ -572,9 +598,16 @@ function handleCreateDevice_(payload, authUser) {
 }
 
 function handleUpdateDeviceNetwork_(payload, authUser) {
-  const deviceId = String(payload.deviceId || '').trim();
+  const deviceId = String(payload.deviceId || payload.assetId || '').trim();
   const ip = String(payload.ip || '').trim();
-  const note = payload.note !== undefined ? String(payload.note) : undefined;
+  const note =
+    payload.note !== undefined
+      ? String(payload.note)
+      : payload.notes !== undefined
+      ? String(payload.notes)
+      : payload.memo !== undefined
+      ? String(payload.memo)
+      : undefined;
 
   const sheet = getSheet_('Devices');
   const rows = sheet.getDataRange().getValues();
@@ -585,20 +618,21 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
     throw new Error('Devices 시트에서 관리번호(deviceId) 헤더를 찾을 수 없습니다.');
   }
 
+  const now = new Date().toISOString();
+
   for (let r = 1; r < rows.length; r++) {
     if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
       const prevIp = idxMap.ip !== undefined ? String(rows[r][idxMap.ip] || '') : '';
-      if (idxMap.ip !== undefined) {
-        rows[r][idxMap.ip] = ip;
+      const patch = { ip: ip, updatedAt: now };
+
+      if (payload.serial !== undefined || payload.serialNumber !== undefined) {
+        patch.serial = String(payload.serial !== undefined ? payload.serial : payload.serialNumber).trim();
       }
-      if (payload.serial !== undefined && idxMap.serial !== undefined) {
-        rows[r][idxMap.serial] = String(payload.serial).trim();
+      if (payload.modelId !== undefined) {
+        patch.modelId = String(payload.modelId || '').trim();
       }
-      if (payload.modelId !== undefined && idxMap.modelId !== undefined) {
-        rows[r][idxMap.modelId] = String(payload.modelId);
-      }
-      if (payload.purchaseYear !== undefined && idxMap.purchaseYear !== undefined) {
-        rows[r][idxMap.purchaseYear] = payload.purchaseYear || '';
+      if (payload.purchaseYear !== undefined) {
+        patch.purchaseYear = sanitizePurchaseYearGas_(payload.purchaseYear);
       }
       const incomingDeviceType =
         payload.deviceType !== undefined
@@ -606,48 +640,59 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
           : payload.deviceModel !== undefined
           ? payload.deviceModel
           : payload.model;
-      if (incomingDeviceType !== undefined && String(incomingDeviceType).trim() && idxMap.deviceType !== undefined) {
-        rows[r][idxMap.deviceType] = String(incomingDeviceType).trim();
+      if (incomingDeviceType !== undefined && String(incomingDeviceType).trim()) {
+        patch.deviceType = String(incomingDeviceType).trim();
       }
-      if (payload.brand !== undefined && idxMap.brand !== undefined) {
-        rows[r][idxMap.brand] = String(payload.brand).trim();
+      if (payload.brand !== undefined) {
+        patch.brand = String(payload.brand || '').trim();
       }
-      if (payload.manufacturer !== undefined && idxMap.manufacturer !== undefined) {
-        rows[r][idxMap.manufacturer] = String(payload.manufacturer).trim();
+      if (payload.manufacturer !== undefined) {
+        patch.manufacturer = String(payload.manufacturer || '').trim();
       }
-      if (payload.modelName !== undefined && idxMap.modelName !== undefined) {
-        rows[r][idxMap.modelName] = String(payload.modelName).trim();
+      if (payload.modelName !== undefined) {
+        patch.modelName = String(payload.modelName || '').trim();
       }
-      if (payload.location !== undefined && idxMap.location !== undefined) {
-        rows[r][idxMap.location] = String(payload.location);
+      if (payload.location !== undefined) {
+        patch.location = String(payload.location || '').trim();
       }
       if (payload.studentId !== undefined) {
-        const cleanSid = String(payload.studentId).trim();
+        const cleanSid = String(payload.studentId || '').trim();
         const parsedSid = parseStudentIdGas_(cleanSid);
+        patch.studentId = cleanSid;
         if (idxMap.studentId !== undefined) {
           sheet.getRange(r + 1, idxMap.studentId + 1).setNumberFormat('@');
-          rows[r][idxMap.studentId] = cleanSid;
         }
-        if (idxMap.grade !== undefined && parsedSid.grade !== null) {
-          rows[r][idxMap.grade] = parsedSid.grade;
-        }
-        if (idxMap.classNum !== undefined && parsedSid.classNum !== null) {
-          rows[r][idxMap.classNum] = parsedSid.classNum;
-        }
-        if (idxMap.studentNo !== undefined && parsedSid.studentNo !== null) {
-          rows[r][idxMap.studentNo] = parsedSid.studentNo;
+        if (parsedSid.grade !== null) patch.grade = parsedSid.grade;
+        if (parsedSid.classNum !== null) patch.classNum = parsedSid.classNum;
+        if (parsedSid.studentNo !== null) patch.studentNo = parsedSid.studentNo;
+      }
+      if (payload.studentName !== undefined || payload.name !== undefined) {
+        patch.studentName = String(
+          payload.studentName !== undefined ? payload.studentName : payload.name
+        ).trim();
+      }
+      if (payload.enrollmentStatus !== undefined || payload.isEnrolled !== undefined) {
+        patch.enrollmentStatus = String(
+          payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : payload.isEnrolled
+        ).trim();
+      }
+      if (note !== undefined) {
+        patch.note = note;
+      }
+
+      // 기존 행에서 E열(purchaseYear)에 비숫자 모델명이 밀려 있던 경우 함께 정화
+      if (idxMap.purchaseYear !== undefined && patch.purchaseYear === undefined) {
+        const curPy = String(rows[r][idxMap.purchaseYear] || '').trim();
+        if (curPy && !isValidPurchaseYearString_(curPy) && isNaN(Number(curPy))) {
+          if (!patch.deviceType) {
+            patch.deviceType = curPy;
+          }
+          patch.purchaseYear = '';
         }
       }
-      if (payload.studentName !== undefined && idxMap.studentName !== undefined) {
-        rows[r][idxMap.studentName] = String(payload.studentName).trim();
-      }
-      if (payload.enrollmentStatus !== undefined && idxMap.enrollmentStatus !== undefined) {
-        rows[r][idxMap.enrollmentStatus] = String(payload.enrollmentStatus).trim();
-      }
-      if (note !== undefined && idxMap.note !== undefined) {
-        rows[r][idxMap.note] = note;
-      }
-      sheet.getRange(r + 1, 1, 1, headers.length).setValues([rows[r]]);
+
+      const updatedRow = applyDevicePatchByHeaders_(headers, rows[r], patch, now);
+      sheet.getRange(r + 1, 1, 1, headers.length).setValues([updatedRow]);
 
       appendAuditLog_(
         authUser.name,
@@ -672,27 +717,24 @@ function handleUpdateDeviceStatus_(payload, authUser) {
     throw new Error('Devices 시트에서 관리번호(deviceId) 헤더를 찾을 수 없습니다.');
   }
 
+  const now = new Date().toISOString();
+
   for (let r = 1; r < rows.length; r++) {
     if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
-      if (payload.status !== undefined && idxMap.status !== undefined) {
-        rows[r][idxMap.status] = payload.status;
-      }
-      if (payload.location !== undefined && idxMap.location !== undefined) {
-        rows[r][idxMap.location] = payload.location;
-      }
-      if (payload.components !== undefined && idxMap.components !== undefined) {
-        rows[r][idxMap.components] = JSON.stringify(payload.components);
-      }
-      if (payload.note !== undefined && idxMap.note !== undefined) {
-        rows[r][idxMap.note] = payload.note;
-      }
-      sheet.getRange(r + 1, 1, 1, headers.length).setValues([rows[r]]);
+      const patch = { updatedAt: now };
+      if (payload.status !== undefined) patch.status = payload.status;
+      if (payload.location !== undefined) patch.location = payload.location;
+      if (payload.components !== undefined) patch.components = JSON.stringify(payload.components);
+      if (payload.note !== undefined) patch.note = payload.note;
+
+      const updatedRow = applyDevicePatchByHeaders_(headers, rows[r], patch, now);
+      sheet.getRange(r + 1, 1, 1, headers.length).setValues([updatedRow]);
 
       appendAuditLog_(
         authUser.name,
         authUser.role,
         '기기 상태/구성품 변경',
-        deviceId + ' 상태=' + (payload.status || (idxMap.status !== undefined ? rows[r][idxMap.status] : '정상'))
+        deviceId + ' 상태=' + (payload.status || (idxMap.status !== undefined ? updatedRow[idxMap.status] : '정상'))
       );
       return { updated: deviceId };
     }
@@ -728,6 +770,8 @@ function handleSwapDevice_(payload, authUser) {
     throw new Error('선택한 기기는 예비 보관 상태가 아닙니다.');
   }
 
+  const now = new Date().toISOString();
+
   // 기존 학생 정보 및 무선 IP를 예비 기기로 원클릭 승계 (무선 ID/PW는 Config 공통 사용)
   const inheritedGrade = idx.grade !== undefined ? rows[sourceRow][idx.grade] : '';
   const inheritedClass = idx.classNum !== undefined ? rows[sourceRow][idx.classNum] : '';
@@ -737,38 +781,51 @@ function handleSwapDevice_(payload, authUser) {
   const inheritedEnroll = idx.enrollmentStatus !== undefined ? rows[sourceRow][idx.enrollmentStatus] : '';
   const inheritedIp = idx.ip !== undefined ? rows[sourceRow][idx.ip] : '';
 
-  if (idx.location !== undefined) rows[spareRow][idx.location] = '교실';
-  if (idx.grade !== undefined) rows[spareRow][idx.grade] = inheritedGrade;
-  if (idx.classNum !== undefined) rows[spareRow][idx.classNum] = inheritedClass;
-  if (idx.studentNo !== undefined) rows[spareRow][idx.studentNo] = inheritedStudentNo;
   if (idx.studentId !== undefined) {
     sheet.getRange(spareRow + 1, idx.studentId + 1).setNumberFormat('@');
-    rows[spareRow][idx.studentId] = inheritedStudentId;
   }
-  if (idx.studentName !== undefined) rows[spareRow][idx.studentName] = inheritedStudentName;
-  if (idx.enrollmentStatus !== undefined) rows[spareRow][idx.enrollmentStatus] = inheritedEnroll;
-  if (idx.ip !== undefined) rows[spareRow][idx.ip] = inheritedIp;
-  if (idx.status !== undefined) rows[spareRow][idx.status] = '정상';
-  if (idx.note !== undefined) {
-    rows[spareRow][idx.note] = sourceId + '에서 IP·배정 승계 (' + new Date().toISOString().slice(0, 10) + ')';
-  }
+
+  const nextSpareRow = applyDevicePatchByHeaders_(
+    headers,
+    rows[spareRow],
+    {
+      location: '교실',
+      grade: inheritedGrade,
+      classNum: inheritedClass,
+      studentNo: inheritedStudentNo,
+      studentId: inheritedStudentId,
+      studentName: inheritedStudentName,
+      enrollmentStatus: inheritedEnroll,
+      ip: inheritedIp,
+      status: '정상',
+      note: sourceId + '에서 IP·배정 승계 (' + now.slice(0, 10) + ')',
+      updatedAt: now,
+    },
+    now
+  );
 
   // 기존 고장 기기는 수리 위치로 자동 전환 및 배정·IP 회수
-  if (idx.location !== undefined) rows[sourceRow][idx.location] = '수리';
-  if (idx.status !== undefined) rows[sourceRow][idx.status] = '수리중';
-  if (idx.grade !== undefined) rows[sourceRow][idx.grade] = '';
-  if (idx.classNum !== undefined) rows[sourceRow][idx.classNum] = '';
-  if (idx.studentNo !== undefined) rows[sourceRow][idx.studentNo] = '';
-  if (idx.studentId !== undefined) rows[sourceRow][idx.studentId] = '';
-  if (idx.studentName !== undefined) rows[sourceRow][idx.studentName] = '';
-  if (idx.enrollmentStatus !== undefined) rows[sourceRow][idx.enrollmentStatus] = '';
-  if (idx.ip !== undefined) rows[sourceRow][idx.ip] = '';
-  if (idx.note !== undefined) {
-    rows[sourceRow][idx.note] = spareId + '로 승계 교체됨 / 사유: ' + reason;
-  }
+  const nextSourceRow = applyDevicePatchByHeaders_(
+    headers,
+    rows[sourceRow],
+    {
+      location: '수리',
+      status: '수리중',
+      grade: '',
+      classNum: '',
+      studentNo: '',
+      studentId: '',
+      studentName: '',
+      enrollmentStatus: '',
+      ip: '',
+      note: spareId + '로 승계 교체됨 / 사유: ' + reason,
+      updatedAt: now,
+    },
+    now
+  );
 
-  sheet.getRange(spareRow + 1, 1, 1, headers.length).setValues([rows[spareRow]]);
-  sheet.getRange(sourceRow + 1, 1, 1, headers.length).setValues([rows[sourceRow]]);
+  sheet.getRange(spareRow + 1, 1, 1, headers.length).setValues([nextSpareRow]);
+  sheet.getRange(sourceRow + 1, 1, 1, headers.length).setValues([nextSourceRow]);
 
   const parsedSid = parseStudentIdGas_(inheritedStudentId);
   const labelGrade = inheritedGrade || parsedSid.grade || '';
@@ -828,16 +885,22 @@ function handleRecordInspection_(payload, authUser) {
     ]);
     const r = devRowMap[String(item.deviceId || '').trim()];
     if (r !== undefined) {
+      const devPatch = { updatedAt: now };
+      let rowChanged = false;
       if (devIdx.status !== undefined) {
-        devRows[r][devIdx.status] = item.deviceStatus || devRows[r][devIdx.status];
-        devUpdated = true;
+        devPatch.status = item.deviceStatus || devRows[r][devIdx.status];
+        rowChanged = true;
       }
       if (item.components && devIdx.components !== undefined) {
-        devRows[r][devIdx.components] = JSON.stringify(item.components);
-        devUpdated = true;
+        devPatch.components = JSON.stringify(item.components);
+        rowChanged = true;
       }
       if (item.memo !== undefined && devIdx.note !== undefined) {
-        devRows[r][devIdx.note] = item.memo;
+        devPatch.note = item.memo;
+        rowChanged = true;
+      }
+      if (rowChanged) {
+        devRows[r] = applyDevicePatchByHeaders_(devHeaders, devRows[r], devPatch, now);
         devUpdated = true;
       }
     }
@@ -848,7 +911,10 @@ function handleRecordInspection_(payload, authUser) {
       .getRange(inspSheet.getLastRow() + 1, 1, newRows.length, SHEET_SCHEMAS.Inspections.length)
       .setValues(newRows);
     if (devUpdated && devRows.length > 1) {
-      devSheet.getRange(2, 1, devRows.length - 1, devHeaders.length).setValues(devRows.slice(1));
+      const normalizedDevRows = devRows.slice(1).map(function (row) {
+        return padRowToLength_(row, devHeaders.length);
+      });
+      devSheet.getRange(2, 1, normalizedDevRows.length, devHeaders.length).setValues(normalizedDevRows);
     }
   }
 
@@ -875,12 +941,18 @@ function handleCreateIssue_(payload, authUser) {
   const devSheet = getSheet_('Devices');
   const devRows = devSheet.getDataRange().getValues();
   if (devRows.length > 1) {
-    const devIdx = buildDeviceHeaderIndex_(devRows[0]);
+    const devHeaders = devRows[0];
+    const devIdx = buildDeviceHeaderIndex_(devHeaders);
     if (devIdx.deviceId !== undefined && devIdx.status !== undefined) {
       for (let r = 1; r < devRows.length; r++) {
         if (String(devRows[r][devIdx.deviceId] || '').trim() === deviceId) {
-          devRows[r][devIdx.status] = '고장';
-          devSheet.getRange(r + 1, 1, 1, devRows[0].length).setValues([devRows[r]]);
+          const updatedDevRow = applyDevicePatchByHeaders_(
+            devHeaders,
+            devRows[r],
+            { status: '고장', updatedAt: now },
+            now
+          );
+          devSheet.getRange(r + 1, 1, 1, devHeaders.length).setValues([updatedDevRow]);
           break;
         }
       }
@@ -914,13 +986,22 @@ function handleUpdateIssue_(payload, authUser) {
       const devSheet = getSheet_('Devices');
       const devRows = devSheet.getDataRange().getValues();
       if (devRows.length > 1) {
-        const devIdx = buildDeviceHeaderIndex_(devRows[0]);
+        const devHeaders = devRows[0];
+        const devIdx = buildDeviceHeaderIndex_(devHeaders);
         if (devIdx.deviceId !== undefined && devIdx.status !== undefined) {
           for (let dr = 1; dr < devRows.length; dr++) {
             if (String(devRows[dr][devIdx.deviceId] || '').trim() === deviceId) {
-              if (nextStatus === '수리중') devRows[dr][devIdx.status] = '수리중';
-              if (nextStatus === '완료') devRows[dr][devIdx.status] = '정상';
-              devSheet.getRange(dr + 1, 1, 1, devRows[0].length).setValues([devRows[dr]]);
+              const targetStatus =
+                nextStatus === '수리중' ? '수리중' : nextStatus === '완료' ? '정상' : undefined;
+              if (targetStatus) {
+                const updatedDevRow = applyDevicePatchByHeaders_(
+                  devHeaders,
+                  devRows[dr],
+                  { status: targetStatus, updatedAt: now },
+                  now
+                );
+                devSheet.getRange(dr + 1, 1, 1, devHeaders.length).setValues([updatedDevRow]);
+              }
               break;
             }
           }
@@ -1104,16 +1185,13 @@ function handleApplyCsvDiff_(payload, authUser) {
   }
 
   const headers = rows[0];
+  const colCount = headers.length;
   const idx = buildDeviceHeaderIndex_(headers);
   if (idx.deviceId === undefined) {
     throw new Error('Devices 시트 1행 헤더에서 관리번호(deviceId) 컬럼을 찾을 수 없습니다.');
   }
-  const colCount = Math.max(
-    headers.length,
-    idx.deviceType !== undefined ? idx.deviceType + 1 : 0,
-    idx.note !== undefined ? idx.note + 1 : 0
-  );
 
+  const now = new Date().toISOString();
   const rowIndexMap = {};
   for (let r = 1; r < rows.length; r++) {
     const key = String(rows[r][idx.deviceId] || '').trim();
@@ -1125,7 +1203,7 @@ function handleApplyCsvDiff_(payload, authUser) {
     const key = String(d.deviceId || d.assetId || '').trim();
     const r = rowIndexMap[key];
     if (r !== undefined) {
-      rows[r] = deviceToAlignedRow_(d, colCount, idx, rows[r]);
+      rows[r] = buildDeviceRowByHeaders_(headers, d, rows[r], now);
       appliedModified++;
     }
   });
@@ -1136,22 +1214,36 @@ function handleApplyCsvDiff_(payload, authUser) {
     if (!key) return;
     const existingRow = rowIndexMap[key];
     if (existingRow !== undefined) {
-      rows[existingRow] = deviceToAlignedRow_(d, colCount, idx, rows[existingRow]);
+      rows[existingRow] = buildDeviceRowByHeaders_(headers, d, rows[existingRow], now);
       appliedModified++;
       return;
     }
-    const newRow = deviceToAlignedRow_(d, colCount, idx, null);
+    const newRow = buildDeviceRowByHeaders_(headers, d, null, now);
     rowIndexMap[key] = rows.length + addRows.length;
     addRows.push(newRow);
   });
 
+  // 기존 행 중 과거 고정순서 버그로 deviceType(D열)이 비고 purchaseYear(E열)에 기기명이 밀려 들어간 행도 함께 자동 정화
+  let repairedShifted = 0;
+  if (idx.deviceType !== undefined && idx.purchaseYear !== undefined) {
+    for (let r = 1; r < rows.length; r++) {
+      const curRow = padRowToLength_(rows[r], colCount);
+      const curType = String(curRow[idx.deviceType] || '').trim();
+      const curPy = String(curRow[idx.purchaseYear] || '').trim();
+      if (!curType && curPy && !isValidPurchaseYearString_(curPy) && isNaN(Number(curPy))) {
+        curRow[idx.deviceType] = curPy;
+        curRow[idx.purchaseYear] = '';
+        if (idx.updatedAt !== undefined) curRow[idx.updatedAt] = now;
+        rows[r] = curRow;
+        repairedShifted++;
+      }
+    }
+  }
+
   // 행별 appendRow 대신 단 1회의 setValues() 일괄 쓰기(batch write)로 실행 시간 단축
-  if (appliedModified > 0) {
+  if (appliedModified > 0 || repairedShifted > 0) {
     const existingDataRows = rows.slice(1).map(function (row) {
-      if (row.length >= colCount) return row.slice(0, colCount);
-      const padded = row.slice();
-      while (padded.length < colCount) padded.push('');
-      return padded;
+      return padRowToLength_(row, colCount);
     });
     const mergedDataRows = addRows.length > 0 ? existingDataRows.concat(addRows) : existingDataRows;
     if (mergedDataRows.length > 0) {
@@ -1174,7 +1266,7 @@ function handleApplyCsvDiff_(payload, authUser) {
     'CSV Diff 일괄 반영',
     '신규 ' + addRows.length + '건, 변경 ' + appliedModified + '건 반영'
   );
-  return { added: addRows.length, modified: appliedModified };
+  return { added: addRows.length, modified: appliedModified, repaired: repairedShifted };
 }
 
 function handleRolloverAcademicYear_(authUser) {
@@ -1182,17 +1274,25 @@ function handleRolloverAcademicYear_(authUser) {
   const rows = sheet.getDataRange().getValues();
   if (rows.length <= 1) return { resetCount: 0 };
   const headers = rows[0];
-  const idx = buildDeviceHeaderIndex_(headers);
+  const now = new Date().toISOString();
   let count = 0;
 
   for (let r = 1; r < rows.length; r++) {
     // 기기 마스터(deviceId, serial)와 무선 네트워크(ip)는 유지하고 배정 정보만 초기화
-    if (idx.grade !== undefined) rows[r][idx.grade] = '';
-    if (idx.classNum !== undefined) rows[r][idx.classNum] = '';
-    if (idx.studentNo !== undefined) rows[r][idx.studentNo] = '';
-    if (idx.studentId !== undefined) rows[r][idx.studentId] = '';
-    if (idx.studentName !== undefined) rows[r][idx.studentName] = '';
-    if (idx.enrollmentStatus !== undefined) rows[r][idx.enrollmentStatus] = '';
+    rows[r] = applyDevicePatchByHeaders_(
+      headers,
+      rows[r],
+      {
+        grade: '',
+        classNum: '',
+        studentNo: '',
+        studentId: '',
+        studentName: '',
+        enrollmentStatus: '',
+        updatedAt: now,
+      },
+      now
+    );
     count++;
   }
 
@@ -1652,13 +1752,14 @@ function buildHeaderIndex_(headers) {
 }
 
 const DEVICE_HEADER_ALIASES = {
-  studentId: ['학번', '학생번호', 'studentid'],
-  studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
-  ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
-  deviceId: ['관리번호', '기기관리번호', 'deviceid', 'assetid'],
-  serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial', 'serialnumber'],
-  enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
+  deviceId: ['deviceid', 'assetid', '관리번호', '기기관리번호'],
+  serial: ['serial', 'serialnumber', '시리얼번호', '시리얼', 's/n', 'sn'],
+  modelId: ['modelid', '모델id'],
   deviceType: [
+    'devicetype',
+    'devicemodel',
+    'model',
+    'type',
     '기기종류',
     '기기유형',
     '기기모델',
@@ -1680,23 +1781,23 @@ const DEVICE_HEADER_ALIASES = {
     '품명',
     '기기',
     '모델',
-    'devicetype',
-    'devicemodel',
-    'model',
-    'type',
   ],
-  note: ['비고', '메모', 'note', 'notes', 'memo'],
-  grade: ['학년', 'grade'],
-  classNum: ['반', 'classnum', 'class'],
-  studentNo: ['번호', 'studentno'],
-  location: ['위치', '배치위치', 'location'],
-  status: ['상태', '기기상태', 'status'],
-  components: ['구성품', 'components'],
-  modelId: ['모델id', 'modelid'],
-  purchaseYear: ['도입연도', '도입년도', '연도', 'purchaseyear'],
-  brand: ['브랜드', 'brand'],
-  manufacturer: ['제조사', 'manufacturer'],
-  modelName: ['모델명', 'modelname'],
+  purchaseYear: ['purchaseyear', '도입연도', '도입년도', '연도'],
+  location: ['location', '위치', '배치위치'],
+  grade: ['grade', '학년'],
+  classNum: ['classnum', 'class', '반'],
+  studentNo: ['studentno', '번호'],
+  studentId: ['studentid', '학번', '학생번호'],
+  studentName: ['studentname', 'name', '이름', '학생명', '성명'],
+  enrollmentStatus: ['enrollmentstatus', 'isenrolled', '재학여부', '학적상태', '학적'],
+  ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
+  status: ['status', '상태', '기기상태'],
+  components: ['components', '구성품'],
+  note: ['note', 'notes', 'memo', '비고', '메모'],
+  updatedAt: ['updatedat', '수정일', '수정일시', '최종수정일', '갱신일시', '업데이트일시'],
+  brand: ['brand', '브랜드'],
+  manufacturer: ['manufacturer', '제조사'],
+  modelName: ['modelname', '모델명'],
 };
 
 function normalizeHeaderKey_(header) {
@@ -1716,12 +1817,32 @@ function stripHeaderDecorations_(norm) {
     .replace(/[:/\-_*·.]/g, '');
 }
 
+function isValidPurchaseYearString_(val) {
+  return /^\d{4}$/.test(String(val || '').trim());
+}
+
+function sanitizePurchaseYearGas_(val) {
+  if (val === '' || val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  const n = Number(str);
+  if (isFinite(n) && n >= 1900 && n <= 2100) {
+    return Math.floor(n);
+  }
+  return '';
+}
+
+function padRowToLength_(row, len) {
+  const out = row ? row.slice(0, len) : [];
+  while (out.length < len) out.push('');
+  return out;
+}
+
 function isDeviceTypeHeaderMatch_(norm) {
   if (!norm) return false;
   const stripped = stripHeaderDecorations_(norm);
   const aliases = DEVICE_HEADER_ALIASES.deviceType;
   if (aliases.indexOf(norm) !== -1 || aliases.indexOf(stripped) !== -1) return true;
-  // '모델id' / 'modelid' 제외하고 기기종류/모델 계열 키워드가 포함된 헤더 허용
   if (norm === '모델id' || norm === 'modelid' || stripped === '모델id' || stripped === 'modelid') {
     return false;
   }
@@ -1735,65 +1856,71 @@ function isDeviceTypeHeaderMatch_(norm) {
 }
 
 /**
- * Devices 시트 헤더명(표준 한글 8컬럼 및 영문 컬럼 모두 지원)을 기준으로 동적 컬럼 인덱스 맵 생성
+ * 단일 헤더 셀 문자열을 표준 Device 필드명으로 1:1 매핑
+ */
+function resolveDeviceHeaderField_(rawHeader) {
+  const norm = normalizeHeaderKey_(rawHeader);
+  if (!norm) return null;
+  const stripped = stripHeaderDecorations_(norm);
+  const keys = Object.keys(DEVICE_HEADER_ALIASES);
+
+  // 1단계: 정확 정규화 일치 우선 (예: deviceId, deviceType, purchaseYear, updatedAt 등)
+  for (let k = 0; k < keys.length; k++) {
+    const canonical = keys[k];
+    if (DEVICE_HEADER_ALIASES[canonical].indexOf(norm) !== -1) {
+      return canonical;
+    }
+  }
+  // 2단계: 괄호/장식 제거 후 일치 (예: '기기종류 (모델명)')
+  for (let k = 0; k < keys.length; k++) {
+    const canonical = keys[k];
+    if (DEVICE_HEADER_ALIASES[canonical].indexOf(stripped) !== -1) {
+      return canonical;
+    }
+  }
+  // 3단계: 기기종류/모델 계열 부분 키워드 매칭
+  if (isDeviceTypeHeaderMatch_(norm)) {
+    return 'deviceType';
+  }
+  return null;
+}
+
+/**
+ * Devices 시트 1행 헤더 이름을 기준으로 1:1 동적 컬럼 인덱스 맵 생성
  */
 function buildDeviceHeaderIndex_(headers) {
   const map = {};
   const rawHeaders = headers || [];
-  const normalizedList = rawHeaders.map(normalizeHeaderKey_);
-  const strippedList = normalizedList.map(stripHeaderDecorations_);
 
-  // 1단계: 정확/정규화 별칭 매칭
-  Object.keys(DEVICE_HEADER_ALIASES).forEach(function (canonical) {
-    const aliases = DEVICE_HEADER_ALIASES[canonical];
-    for (let i = 0; i < normalizedList.length; i++) {
-      if (aliases.indexOf(normalizedList[i]) !== -1 || aliases.indexOf(strippedList[i]) !== -1) {
-        map[canonical] = i;
-        break;
-      }
+  for (let i = 0; i < rawHeaders.length; i++) {
+    const field = resolveDeviceHeaderField_(rawHeaders[i]);
+    if (field && map[field] === undefined) {
+      map[field] = i;
     }
-  });
-
-  // 헤더가 비어 있거나 인식 가능한 기기 헤더가 전혀 없을 때 표준 8컬럼 순서로 안전 폴백
-  if (map.deviceId === undefined && map.studentId === undefined && map.ip === undefined) {
-    return {
-      studentId: 0,
-      studentName: 1,
-      ip: 2,
-      deviceId: 3,
-      serial: 4,
-      enrollmentStatus: 5,
-      deviceType: 6,
-      note: 7,
-    };
   }
 
-  // 2단계: deviceType이 아직 미매핑이면 모델명 컬럼 또는 부분 키워드 매칭 컬럼 연결
+  // 헤더가 완전히 비어 있거나 인식 가능한 기기 헤더가 전혀 없을 때만 표준 17컬럼 순서로 폴백
+  if (map.deviceId === undefined && map.studentId === undefined && map.ip === undefined) {
+    const fallback = {};
+    SHEET_SCHEMAS.Devices.forEach(function (h, i) {
+      fallback[h] = i;
+    });
+    return fallback;
+  }
+
   if (map.deviceType === undefined && map.modelName !== undefined) {
     map.deviceType = map.modelName;
   }
 
-  const claimedIndices = {};
-  Object.keys(map).forEach(function (k) {
-    claimedIndices[map[k]] = k;
-  });
-
-  if (map.deviceType === undefined) {
-    for (let i = 0; i < normalizedList.length; i++) {
-      if (claimedIndices[i] === undefined && isDeviceTypeHeaderMatch_(normalizedList[i])) {
-        map.deviceType = i;
-        claimedIndices[i] = 'deviceType';
-        break;
-      }
-    }
-  }
-
-  // 3단계: 표준 8컬럼(A:학번, B:이름, C:IP, D:관리번호, E:시리얼번호, F:재학여부, G:기기종류, H:비고)의
-  // G열(인덱스 6)이 다른 필드에 점유되지 않았거나 표준 8컬럼 구조라면 G열을 기기종류로 자동 매핑
-  const isStandard8ColLayout =
+  // 한글 8컬럼 시트(A:학번, B:이름, C:IP, D:관리번호, E:시리얼번호, F:재학여부, G:기기종류, H:비고)에서
+  // G1 헤더가 비어 있는 경우에만 G열(인덱스 6)을 deviceType으로 연결
+  const isKorean8ColLayout =
     map.studentId === 0 && map.studentName === 1 && map.ip === 2 && map.deviceId === 3;
-  if (map.deviceType === undefined) {
-    if (isStandard8ColLayout || (rawHeaders.length > 6 && claimedIndices[6] === undefined)) {
+  if (map.deviceType === undefined && isKorean8ColLayout && rawHeaders.length > 6) {
+    const col6Claimed = Object.keys(map).some(function (k) {
+      return map[k] === 6;
+    });
+    if (!col6Claimed) {
       map.deviceType = 6;
     }
   }
@@ -1806,25 +1933,15 @@ function buildDeviceHeaderIndex_(headers) {
  */
 function buildDeviceHeaderCandidates_(headers) {
   const map = {};
-  const normalizedList = (headers || []).map(normalizeHeaderKey_);
-  const strippedList = normalizedList.map(stripHeaderDecorations_);
+  const rawHeaders = headers || [];
 
-  Object.keys(DEVICE_HEADER_ALIASES).forEach(function (canonical) {
-    const aliases = DEVICE_HEADER_ALIASES[canonical];
-    const indices = [];
-    for (let i = 0; i < normalizedList.length; i++) {
-      const matched =
-        aliases.indexOf(normalizedList[i]) !== -1 ||
-        aliases.indexOf(strippedList[i]) !== -1 ||
-        (canonical === 'deviceType' && isDeviceTypeHeaderMatch_(normalizedList[i]));
-      if (matched) {
-        indices.push(i);
-      }
+  for (let i = 0; i < rawHeaders.length; i++) {
+    const field = resolveDeviceHeaderField_(rawHeaders[i]);
+    if (field) {
+      if (!map[field]) map[field] = [];
+      map[field].push(i);
     }
-    if (indices.length > 0) {
-      map[canonical] = indices;
-    }
-  });
+  }
 
   return map;
 }
@@ -1871,11 +1988,10 @@ function toNullableIntGas_(val) {
 }
 
 /**
- * Devices 시트를 헤더 이름 기반으로 읽어 표준 DeviceRecord 배열로 변환
- * - 표준 8컬럼 시트에서는 5자리 학번으로부터 학년·반·번호를 자동 추출
- * - 구버전 19컬럼 appendRow로 3열 밀려 저장된 레거시 행도 안전하게 자동 복구
- * - 프론트/외부 호환을 위해 8대 표준 필드(studentId, studentName/name, ip, deviceId/assetId,
- *   serial/serialNumber, enrollmentStatus/isEnrolled, deviceType/deviceModel, note/notes/memo) 일관 반환
+ * Devices 시트를 1행 헤더 이름 기준으로 읽어 표준 DeviceRecord 배열로 변환
+ * - 17컬럼 영문 헤더(deviceId..updatedAt) 및 8컬럼 한글 헤더 모두 1:1 매핑
+ * - 과거 고정 순서 쓰기로 D열(deviceType)이 비고 E열(purchaseYear)에 기기명이 밀려 들어간 행도 자동 복구
+ * - 구버전 19컬럼 appendRow로 3열 밀려 저장된 레거시 행도 자동 복구
  */
 function readDevicesAsObjects_() {
   const sheet = getSheet_('Devices');
@@ -1924,8 +2040,7 @@ function readDevicesAsObjects_() {
     // 완전 빈 행 건너뛰기
     if (!deviceId && !rawStudentId && !studentName && !ip) continue;
 
-    // 구버전 19컬럼 appendRow로 3열 밀린 레거시 행 자동 감지 및 복구:
-    // (ip 칸에 5자리 학번이 들어가 있고, note 칸에 정상 IPv4가 들어간 경우)
+    // 구버전 19컬럼 appendRow로 3열 밀린 레거시 행 자동 감지 및 복구
     const isLegacyShifted = /^\d{5}$/.test(ip) && isValidIpv4_(note);
     if (isLegacyShifted) {
       effectiveStudentId = ip;
@@ -1975,16 +2090,38 @@ function readDevicesAsObjects_() {
     }
 
     const rawPurchaseYear = getCell('purchaseYear');
+    const rawPurchaseYearStr = String(
+      rawPurchaseYear === null || rawPurchaseYear === undefined ? '' : rawPurchaseYear
+    ).trim();
+    let resolvedPurchaseYear = isValidPurchaseYearString_(rawPurchaseYearStr)
+      ? Number(rawPurchaseYearStr)
+      : null;
+
     let resolvedDeviceType = deviceType || modelName;
+
+    // D열(deviceType)이 비어 있고 E열(purchaseYear)에 비숫자 모델명(예: Galaxy Tab S10 FE)이 밀려 들어간 행 자동 복구
+    if (
+      !resolvedDeviceType &&
+      rawPurchaseYearStr &&
+      !isValidPurchaseYearString_(rawPurchaseYearStr) &&
+      isNaN(Number(rawPurchaseYearStr))
+    ) {
+      resolvedDeviceType = rawPurchaseYearStr;
+      resolvedPurchaseYear = null;
+    }
+
+    // 한글 8컬럼 시트에서 G열(인덱스 6)이 점유되지 않았는데 deviceType이 빈 경우 최종 안전망
     if (!resolvedDeviceType && row.length > 6) {
+      const isKorean8Col = idx.studentId === 0 && idx.studentName === 1 && idx.ip === 2 && idx.deviceId === 3;
       const col6ClaimedByOther = Object.keys(idx).some(function (k) {
         return k !== 'deviceType' && k !== 'modelName' && idx[k] === 6;
       });
-      if (!col6ClaimedByOther || (idx.studentId === 0 && idx.ip === 2 && idx.deviceId === 3)) {
+      if (isKorean8Col || !col6ClaimedByOther) {
         const gVal = String(row[6] === null || row[6] === undefined ? '' : row[6]).trim();
         if (gVal) resolvedDeviceType = gVal;
       }
     }
+
     const resolvedLocation = validLocations.indexOf(rawLocation) !== -1 ? rawLocation : '교실';
     const resolvedStatus = validStatuses.indexOf(rawStatus) !== -1 ? rawStatus : '정상';
     const resolvedEnroll = rawEnroll || '';
@@ -2008,7 +2145,7 @@ function readDevicesAsObjects_() {
       notes: note,
       memo: note,
       modelId: String(getCell('modelId')).trim(),
-      purchaseYear: rawPurchaseYear === '' ? null : Number(rawPurchaseYear),
+      purchaseYear: resolvedPurchaseYear,
       brand: String(getCell('brand')).trim(),
       manufacturer: String(getCell('manufacturer')).trim(),
       location: resolvedLocation,
@@ -2017,6 +2154,7 @@ function readDevicesAsObjects_() {
       studentNo: studentNo,
       status: resolvedStatus,
       components: parsedComponents,
+      updatedAt: String(getCell('updatedAt')).trim(),
     });
   }
 
@@ -2035,67 +2173,173 @@ function ensureSheetColumn_(sheet, colName) {
   return { rows: rows, idx: buildHeaderIndex_(rows[0]) };
 }
 
-function deviceToAlignedRow_(d, colCount, idx, baseRow) {
-  const row = baseRow ? baseRow.slice(0, colCount) : new Array(colCount).fill('');
-  while (row.length < colCount) row.push('');
+/**
+ * Devices 시트 1행 헤더 배열을 직접 순회하여 각 헤더 이름과 1:1 매칭된 저장용 행 배열 생성
+ * (고정 배열 순서 사용 금지 — 헤더 순서가 바뀌거나 컬럼이 추가되어도 절대 밀리지 않음)
+ */
+function buildDeviceRowByHeaders_(headers, d, baseRow, nowIso) {
+  const rawHeaders = headers || SHEET_SCHEMAS.Devices;
+  const fallbackRow = padRowToLength_(baseRow, rawHeaders.length);
+  const timestamp = nowIso || new Date().toISOString();
 
   const studentId = formatStudentIdGas_(d);
   const parsedSid = parseStudentIdGas_(studentId);
-  const grade = d.grade != null && d.grade !== '' ? d.grade : parsedSid.grade != null ? parsedSid.grade : '';
-  const classNum = d.classNum != null && d.classNum !== '' ? d.classNum : parsedSid.classNum != null ? parsedSid.classNum : '';
-  const studentNo = d.studentNo != null && d.studentNo !== '' ? d.studentNo : parsedSid.studentNo != null ? parsedSid.studentNo : '';
+  const grade =
+    d.grade != null && d.grade !== ''
+      ? d.grade
+      : parsedSid.grade != null
+      ? parsedSid.grade
+      : '';
+  const classNum =
+    d.classNum != null && d.classNum !== ''
+      ? d.classNum
+      : parsedSid.classNum != null
+      ? parsedSid.classNum
+      : '';
+  const studentNo =
+    d.studentNo != null && d.studentNo !== ''
+      ? d.studentNo
+      : parsedSid.studentNo != null
+      ? parsedSid.studentNo
+      : '';
 
   const studentName = String(d.studentName || d.name || '').trim();
   const deviceId = String(d.deviceId || d.assetId || '').trim();
   const serial = String(d.serial || d.serialNumber || '').trim();
   const enrollmentStatus = String(
-    d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled !== undefined ? d.isEnrolled : ''
+    d.enrollmentStatus !== undefined
+      ? d.enrollmentStatus
+      : d.isEnrolled !== undefined
+      ? d.isEnrolled
+      : ''
   ).trim();
   const deviceType = String(
     d.deviceType || d.deviceModel || d.model || d.modelName || d['기기종류'] || ''
   ).trim();
   const note = String(
-    d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo !== undefined ? d.memo : ''
+    d.note !== undefined
+      ? d.note
+      : d.notes !== undefined
+      ? d.notes
+      : d.memo !== undefined
+      ? d.memo
+      : ''
   ).trim();
+  const componentsStr =
+    typeof d.components === 'string'
+      ? d.components
+      : JSON.stringify(d.components || { pen: true, case: true, charger: true, handedOut: true });
 
-  if (idx.studentId !== undefined) row[idx.studentId] = studentId;
-  if (idx.studentName !== undefined) row[idx.studentName] = studentName;
-  if (idx.ip !== undefined) row[idx.ip] = String(d.ip || '').trim();
-  if (idx.deviceId !== undefined) row[idx.deviceId] = deviceId;
-  if (idx.serial !== undefined) row[idx.serial] = serial;
-  if (idx.enrollmentStatus !== undefined) row[idx.enrollmentStatus] = enrollmentStatus;
-  if (idx.deviceType !== undefined) row[idx.deviceType] = deviceType;
-  if (idx.note !== undefined) row[idx.note] = note;
+  const valueByField = {
+    deviceId: deviceId,
+    serial: serial,
+    modelId: String(d.modelId || '').trim(),
+    deviceType: deviceType,
+    purchaseYear: sanitizePurchaseYearGas_(d.purchaseYear),
+    brand: String(d.brand || '').trim(),
+    manufacturer: String(d.manufacturer || '').trim(),
+    modelName: String(d.modelName || deviceType || '').trim(),
+    location: String(d.location || '교실').trim(),
+    grade: grade,
+    classNum: classNum,
+    studentNo: studentNo,
+    studentId: studentId,
+    studentName: studentName,
+    enrollmentStatus: enrollmentStatus,
+    ip: String(d.ip || '').trim(),
+    status: String(d.status || '정상').trim(),
+    components: componentsStr,
+    note: note,
+    updatedAt: String(d.updatedAt || timestamp),
+  };
 
-  if (idx.modelId !== undefined) row[idx.modelId] = String(d.modelId || '').trim();
-  if (idx.purchaseYear !== undefined) row[idx.purchaseYear] = d.purchaseYear != null ? d.purchaseYear : '';
-  if (idx.brand !== undefined) row[idx.brand] = String(d.brand || '').trim();
-  if (idx.manufacturer !== undefined) row[idx.manufacturer] = String(d.manufacturer || '').trim();
-  if (idx.modelName !== undefined) row[idx.modelName] = String(d.modelName || deviceType || '').trim();
-  if (idx.location !== undefined) row[idx.location] = String(d.location || '교실');
-  if (idx.grade !== undefined) row[idx.grade] = grade;
-  if (idx.classNum !== undefined) row[idx.classNum] = classNum;
-  if (idx.studentNo !== undefined) row[idx.studentNo] = studentNo;
-  if (idx.status !== undefined) row[idx.status] = String(d.status || '정상');
-  if (idx.components !== undefined) {
-    row[idx.components] = JSON.stringify(
-      d.components || { pen: true, case: true, charger: true, handedOut: true }
-    );
-  }
-  return row;
+  const idx = buildDeviceHeaderIndex_(rawHeaders);
+
+  return rawHeaders.map(function (rawHeader, colIdx) {
+    let field = resolveDeviceHeaderField_(rawHeader);
+    // 한글 8컬럼 시트에서 G1 헤더가 비어 있어도 idx.deviceType === 6으로 매핑된 경우 반영
+    if (!field && idx.deviceType === colIdx) {
+      field = 'deviceType';
+    }
+    if (field && Object.prototype.hasOwnProperty.call(valueByField, field)) {
+      return valueByField[field];
+    }
+    return fallbackRow[colIdx];
+  });
 }
 
-function deviceToRow_(d) {
-  return [
-    formatStudentIdGas_(d),
-    String(d.studentName || d.name || '').trim(),
-    String(d.ip || '').trim(),
-    String(d.deviceId || d.assetId || '').trim(),
-    String(d.serial || d.serialNumber || '').trim(),
-    String(d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled || '').trim(),
-    String(d.deviceType || d.deviceModel || d.model || d.modelName || d['기기종류'] || '').trim(),
-    String(d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo || '').trim(),
-  ];
+/**
+ * Devices 시트 기존 행에 대해 1행 헤더 이름과 1:1 매칭되는 패치 필드만 정확히 반영
+ */
+function applyDevicePatchByHeaders_(headers, baseRow, patch, nowIso) {
+  const rawHeaders = headers || SHEET_SCHEMAS.Devices;
+  const fallbackRow = padRowToLength_(baseRow, rawHeaders.length);
+  const timestamp = nowIso || new Date().toISOString();
+  const idx = buildDeviceHeaderIndex_(rawHeaders);
+
+  return rawHeaders.map(function (rawHeader, colIdx) {
+    let field = resolveDeviceHeaderField_(rawHeader);
+    if (!field && idx.deviceType === colIdx) {
+      field = 'deviceType';
+    }
+    if (!field) {
+      return fallbackRow[colIdx];
+    }
+    if (field === 'updatedAt') {
+      return patch && patch.updatedAt !== undefined ? patch.updatedAt : timestamp;
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, field) && patch[field] !== undefined) {
+      return patch[field];
+    }
+    return fallbackRow[colIdx];
+  });
+}
+
+/**
+ * [1회 복구용 유틸리티] Apps Script 편집기에서 직접 실행 가능:
+ * 과거 고정 순서 저장으로 D열(deviceType)이 비고 E열(purchaseYear)에 기기종류가 밀려 들어간
+ * 모든 행을 시트 1행 헤더에 맞게 제자리로 복구합니다.
+ */
+function repairDevicesShiftedColumns() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) {
+    throw new Error('잠금 획득 실패: 잠시 후 다시 실행해 주세요.');
+  }
+  try {
+    const sheet = getSheet_('Devices');
+    const values = sheet.getDataRange().getValues();
+    if (values.length <= 1) return { repaired: 0 };
+
+    const headers = values[0];
+    const idx = buildDeviceHeaderIndex_(headers);
+    if (idx.deviceType === undefined || idx.purchaseYear === undefined) {
+      return { repaired: 0, message: 'deviceType 또는 purchaseYear 헤더가 없습니다.' };
+    }
+
+    const now = new Date().toISOString();
+    let repaired = 0;
+    const updatedRows = values.slice(1).map(function (row) {
+      const out = padRowToLength_(row, headers.length);
+      const curType = String(out[idx.deviceType] || '').trim();
+      const curPy = String(out[idx.purchaseYear] || '').trim();
+      if (!curType && curPy && !isValidPurchaseYearString_(curPy) && isNaN(Number(curPy))) {
+        out[idx.deviceType] = curPy;
+        out[idx.purchaseYear] = '';
+        if (idx.updatedAt !== undefined) out[idx.updatedAt] = now;
+        repaired++;
+      }
+      return out;
+    });
+
+    if (repaired > 0) {
+      sheet.getRange(2, 1, updatedRows.length, headers.length).setValues(updatedRows);
+      bumpDataVersion_();
+      SpreadsheetApp.flush();
+    }
+    return { repaired: repaired };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function stripPin_(u) {
