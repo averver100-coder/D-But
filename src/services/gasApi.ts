@@ -1,5 +1,5 @@
 import { createInitialMockState, MockDatabaseState } from '../data/mockData';
-import { compareGradeClass } from '../utils/gradeClassSort';
+import { compareGradeClass, parseStudentId } from '../utils/gradeClassSort';
 import {
   AppDataSnapshot,
   AuthSession,
@@ -257,9 +257,109 @@ function normalizeUserRecord(u: UserRecord): UserRecord {
   };
 }
 
+function toNullableInt(val: unknown): number | null {
+  if (val === null || val === undefined || String(val).trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+function normalizeDeviceRecord(raw: unknown): DeviceRecord {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pick = (...keys: string[]): unknown => {
+    for (const k of keys) {
+      if (obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim() !== '') {
+        return obj[k];
+      }
+    }
+    return '';
+  };
+
+  const rawSid = String(pick('studentId', '학번', '학생번호')).trim();
+  const parsedSid = parseStudentId(rawSid);
+  const grade = toNullableInt(pick('grade', '학년')) ?? parsedSid.grade;
+  const classNum = toNullableInt(pick('classNum', '반')) ?? parsedSid.classNum;
+  const studentNo = toNullableInt(pick('studentNo', '번호')) ?? parsedSid.studentNo;
+  const studentId =
+    parsedSid.studentId ||
+    (grade && classNum && studentNo
+      ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
+      : '');
+
+  const rawLocation = String(pick('location', '위치', '배치위치')).trim();
+  const location: DeviceLocation =
+    rawLocation === '교실' || rawLocation === '보관' || rawLocation === '수리'
+      ? rawLocation
+      : '교실';
+
+  const rawStatus = String(pick('status', '상태', '기기상태')).trim();
+  const status: DeviceStatus =
+    rawStatus === '정상' || rawStatus === '고장' || rawStatus === '분실' || rawStatus === '수리중'
+      ? rawStatus
+      : '정상';
+
+  const rawEnroll = String(pick('enrollmentStatus', '재학여부', '학적상태', '학적')).trim();
+  const enrollmentStatus: EnrollmentStatus | '' =
+    rawEnroll === '재학' || rawEnroll === '전출' || rawEnroll === '자퇴'
+      ? rawEnroll
+      : grade
+      ? '재학'
+      : '';
+
+  let components: DeviceComponents = {
+    pen: true,
+    case: true,
+    charger: true,
+    handedOut: true,
+  };
+  const rawComp = obj.components ?? obj['구성품'];
+  if (rawComp && typeof rawComp === 'object') {
+    const c = rawComp as Partial<DeviceComponents>;
+    components = {
+      pen: c.pen !== false,
+      case: c.case !== false,
+      charger: c.charger !== false,
+      handedOut: c.handedOut !== false,
+    };
+  } else if (typeof rawComp === 'string' && rawComp.trim()) {
+    try {
+      const parsed = JSON.parse(rawComp) as Partial<DeviceComponents>;
+      components = {
+        pen: parsed.pen !== false,
+        case: parsed.case !== false,
+        charger: parsed.charger !== false,
+        handedOut: parsed.handedOut !== false,
+      };
+    } catch {
+      // keep defaults
+    }
+  }
+
+  return {
+    deviceId: String(pick('deviceId', '관리번호', '기기관리번호')).trim(),
+    serial: String(pick('serial', '시리얼번호', '시리얼', 'S/N', 'SN')).trim(),
+    modelId: String(pick('modelId', '모델ID')).trim(),
+    purchaseYear: toNullableInt(pick('purchaseYear', '도입연도', '도입년도')),
+    deviceType: String(pick('deviceType', '기기종류', '종류')).trim(),
+    brand: String(pick('brand', '브랜드')).trim(),
+    manufacturer: String(pick('manufacturer', '제조사')).trim(),
+    modelName: String(pick('modelName', '모델명')).trim(),
+    location,
+    grade,
+    classNum,
+    studentNo,
+    studentId,
+    studentName: String(pick('studentName', '이름', '학생명', '성명')).trim(),
+    enrollmentStatus,
+    ip: String(pick('ip', 'IP', '무선IP', 'IP주소')).trim(),
+    status,
+    components,
+    note: String(pick('note', '비고', '메모')).trim(),
+  };
+}
+
 function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
   const users = Array.isArray(raw.users) ? raw.users.map(normalizeUserRecord) : [];
-  const devices = Array.isArray(raw.devices) ? raw.devices : [];
+  const devices = Array.isArray(raw.devices) ? raw.devices.map(normalizeDeviceRecord) : [];
   const config: ConfigMap = {
     dataVersion: raw.config?.dataVersion ?? raw.dataVersion ?? '',
     BACKUP_FOLDER_ID: raw.config?.BACKUP_FOLDER_ID ?? '',
