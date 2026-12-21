@@ -28,7 +28,10 @@ export const STANDARD_CSV_HEADERS = [
 export const STANDARD_CSV_HEADER_LINE = STANDARD_CSV_HEADERS.join(',');
 
 function normalizeHeader(h: string): string {
-  return h.replace(/^\uFEFF/, '').replace(/\s+/g, '').toLowerCase();
+  return h
+    .normalize('NFC')
+    .replace(/[\uFEFF\u200B-\u200D\u00A0\u3000\s]+/g, '')
+    .toLowerCase();
 }
 
 const HEADER_ALIASES = {
@@ -42,7 +45,23 @@ const HEADER_ALIASES = {
   studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
   enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
-  deviceType: ['기기종류', '종류', 'devicetype', 'devicemodel'],
+  deviceType: [
+    '기기종류',
+    '기기모델',
+    '기종',
+    '종류',
+    '단말종류',
+    '단말기종류',
+    '단말모델',
+    '단말기모델',
+    '기기명',
+    '제품명',
+    '모델',
+    'devicetype',
+    'devicemodel',
+    'model',
+    'type',
+  ],
   purchaseYear: ['도입연도', '도입년도', '연도', 'purchaseyear'],
   modelId: ['모델id', 'modelid'],
   brand: ['브랜드', 'brand'],
@@ -235,6 +254,12 @@ export function buildCsvDiff(
       ? parsedSid?.studentId || rawStudentId || prev?.studentId || autoStudentId
       : prev?.studentId || autoStudentId;
 
+    const resolvedDeviceType = hasCol('deviceType')
+      ? getVal('deviceType') || prev?.deviceType || prev?.deviceModel || ''
+      : hasCol('modelName')
+      ? getVal('modelName') || prev?.deviceType || prev?.deviceModel || ''
+      : prev?.deviceType || prev?.deviceModel || '태블릿';
+
     const record: DeviceRecord = {
       deviceId,
       serial: hasCol('serial') ? getVal('serial') || prev?.serial || '' : prev?.serial || '',
@@ -242,12 +267,12 @@ export function buildCsvDiff(
       purchaseYear: hasCol('purchaseYear')
         ? parseIntOrNull(getVal('purchaseYear'))
         : prev?.purchaseYear ?? null,
-      deviceType: hasCol('deviceType')
-        ? getVal('deviceType') || prev?.deviceType || '태블릿'
-        : prev?.deviceType || '태블릿',
+      deviceType: resolvedDeviceType,
+      deviceModel: resolvedDeviceType,
+      model: resolvedDeviceType,
       brand: hasCol('brand') ? getVal('brand') : prev?.brand || '',
       manufacturer: hasCol('manufacturer') ? getVal('manufacturer') : prev?.manufacturer || '',
-      modelName: hasCol('modelName') ? getVal('modelName') : prev?.modelName || '',
+      modelName: hasCol('modelName') ? getVal('modelName') || resolvedDeviceType : prev?.modelName || resolvedDeviceType,
       location: VALID_LOCATIONS.includes(rawLoc)
         ? rawLoc
         : prev?.location || '교실',
@@ -360,7 +385,7 @@ export function buildDevicesCsvContent(devices: DeviceRecord[]): string {
       d.deviceId || '',
       d.serial || '',
       d.enrollmentStatus || '',
-      d.deviceType || d.modelName || '',
+      d.deviceModel || d.deviceType || d.model || d.modelName || '',
       d.note || '',
     ]
       .map(escapeCsvCell)

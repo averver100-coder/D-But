@@ -28,7 +28,7 @@ const GAS_API_URL = (import.meta.env.VITE_GAS_API_URL as string | undefined)?.tr
 const REQUEST_TIMEOUT_MS = 20_000; // 20초 타임아웃
 const MAX_RETRIES = 1; // 1회 자동 재시도
 const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
-const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v2';
+const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v3';
 
 export const isLiveGasConnected = Boolean(GAS_API_URL);
 
@@ -274,12 +274,31 @@ function normalizeEnrollmentValue(raw: unknown): string {
   return s;
 }
 
+function normalizeObjKey(k: string): string {
+  return k
+    .normalize('NFC')
+    .replace(/[\uFEFF\u200B-\u200D\u00A0\u3000\s]+/g, '')
+    .toLowerCase();
+}
+
 function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const normalizedEntries = new Map<string, unknown>();
+  for (const [k, v] of Object.entries(obj)) {
+    const nk = normalizeObjKey(k);
+    if (!normalizedEntries.has(nk) || (String(normalizedEntries.get(nk) ?? '').trim() === '' && String(v ?? '').trim() !== '')) {
+      normalizedEntries.set(nk, v);
+    }
+  }
   const pick = (...keys: string[]): unknown => {
     for (const k of keys) {
-      if (obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim() !== '') {
-        return obj[k];
+      const direct = obj[k];
+      if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+        return direct;
+      }
+      const norm = normalizedEntries.get(normalizeObjKey(k));
+      if (norm !== undefined && norm !== null && String(norm).trim() !== '') {
+        return norm;
       }
     }
     return '';
@@ -293,7 +312,25 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   let rawEnroll = normalizeEnrollmentValue(
     pick('enrollmentStatus', 'isEnrolled', '재학여부', '학적상태', '학적')
   );
-  let rawDeviceType = String(pick('deviceType', 'deviceModel', '기기종류', '종류')).trim();
+  let rawDeviceType = String(
+    pick(
+      'deviceModel',
+      'deviceType',
+      'model',
+      '기기종류',
+      '기기모델',
+      '기종',
+      '종류',
+      '단말종류',
+      '단말기종류',
+      '단말모델',
+      '단말기모델',
+      '기기명',
+      '제품명',
+      '모델',
+      'type'
+    )
+  ).trim();
   const rawModelName = String(pick('modelName', '모델명')).trim();
   let rawNote = String(pick('note', 'notes', 'memo', '비고', '메모')).trim();
   let rawLocation = String(pick('location', '위치', '배치위치')).trim();
@@ -385,6 +422,8 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     modelId: String(pick('modelId', '모델ID')).trim(),
     purchaseYear: toNullableInt(pick('purchaseYear', '도입연도', '도입년도')),
     deviceType: resolvedDeviceType,
+    deviceModel: resolvedDeviceType,
+    model: resolvedDeviceType,
     brand: String(pick('brand', '브랜드')).trim(),
     manufacturer: String(pick('manufacturer', '제조사')).trim(),
     modelName: rawModelName || resolvedDeviceType,

@@ -31,6 +31,18 @@ import { IpWarningBadges } from './IpWarningBadges';
 
 export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare';
 
+function getDisplayDeviceType(d: DeviceRecord): string {
+  const raw = d as DeviceRecord & Record<string, unknown>;
+  const value =
+    d.deviceModel ||
+    d.deviceType ||
+    d.model ||
+    d.modelName ||
+    (typeof raw['기기종류'] === 'string' ? raw['기기종류'] : '') ||
+    '';
+  return String(value).trim();
+}
+
 interface DevicesViewProps {
   role: UserRole;
   devices: DeviceRecord[];
@@ -110,7 +122,7 @@ export function DevicesView({
 
   const availableTypes = useMemo(() => {
     return Array.from(
-      new Set(devices.map((d) => d.deviceType || d.modelName || '').filter(Boolean))
+      new Set(devices.map((d) => getDisplayDeviceType(d)).filter(Boolean))
     ).sort();
   }, [devices]);
 
@@ -148,13 +160,14 @@ export function DevicesView({
     const q = query.trim().toLowerCase();
     return devices
       .filter((d) => {
+        const displayType = getDisplayDeviceType(d);
         if (filter === 'ip-warning' && !anomalyMap.has(d.deviceId)) return false;
         if (filter === 'faulty' && d.status === '정상' && d.location !== '수리')
           return false;
         if (filter === 'spare' && d.location !== '보관') return false;
         if (yearFilter !== 'ALL' && String(d.purchaseYear ?? '') !== yearFilter)
           return false;
-        if (typeFilter !== 'ALL' && (d.deviceType || d.modelName || '') !== typeFilter)
+        if (typeFilter !== 'ALL' && displayType !== typeFilter)
           return false;
         if (enrollFilter !== 'ALL' && d.enrollmentStatus !== enrollFilter)
           return false;
@@ -171,7 +184,7 @@ export function DevicesView({
         return (
           d.deviceId.toLowerCase().includes(q) ||
           d.serial.toLowerCase().includes(q) ||
-          d.deviceType.toLowerCase().includes(q) ||
+          displayType.toLowerCase().includes(q) ||
           (d.brand || '').toLowerCase().includes(q) ||
           (d.manufacturer || '').toLowerCase().includes(q) ||
           (d.modelName || '').toLowerCase().includes(q) ||
@@ -628,7 +641,7 @@ export function DevicesView({
             enrollUpper === 'X' ||
             enrollUpper === 'N';
           const displaySid = getDisplayStudentId(d) || '-';
-          const displayDeviceModel = d.deviceType || d.modelName || '-';
+          const displayDeviceModel = getDisplayDeviceType(d) || '-';
 
           return (
             <tr

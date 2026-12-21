@@ -60,7 +60,9 @@ export interface DeviceRecord {
   serial: string; // 시리얼번호(S/N)
   modelId?: string; // 연결된 기기 모델 ID
   purchaseYear: number | null; // 도입연도 (예: 2024)
-  deviceType: DeviceType; // 기기종류 (예: 태블릿, 웨일북, 노트북, 크롬북)
+  deviceType: DeviceType; // 기기종류 (예: Galaxy Tab S10 FE, 태블릿, 웨일북)
+  deviceModel?: string; // 기기종류/모델 별칭
+  model?: string; // 모델 별칭
   brand?: string; // 브랜드
   manufacturer?: string; // 제조사
   modelName?: string; // 모델명

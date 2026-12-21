@@ -1643,7 +1643,23 @@ const DEVICE_HEADER_ALIASES = {
   deviceId: ['관리번호', '기기관리번호', 'deviceid', 'assetid'],
   serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial', 'serialnumber'],
   enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
-  deviceType: ['기기종류', '종류', 'devicetype', 'devicemodel'],
+  deviceType: [
+    '기기종류',
+    '기기모델',
+    '기종',
+    '종류',
+    '단말종류',
+    '단말기종류',
+    '단말모델',
+    '단말기모델',
+    '기기명',
+    '제품명',
+    '모델',
+    'devicetype',
+    'devicemodel',
+    'model',
+    'type',
+  ],
   note: ['비고', '메모', 'note', 'notes', 'memo'],
   grade: ['학년', 'grade'],
   classNum: ['반', 'classnum', 'class'],
@@ -1659,9 +1675,12 @@ const DEVICE_HEADER_ALIASES = {
 };
 
 function normalizeHeaderKey_(header) {
-  return String(header === null || header === undefined ? '' : header)
-    .replace(/^\uFEFF/, '')
-    .replace(/\s+/g, '')
+  let str = String(header === null || header === undefined ? '' : header);
+  if (typeof str.normalize === 'function') {
+    str = str.normalize('NFC');
+  }
+  return str
+    .replace(/[\uFEFF\u200B-\u200D\u00A0\u3000\s]+/g, '')
     .toLowerCase();
 }
 
@@ -1695,6 +1714,29 @@ function buildDeviceHeaderIndex_(headers) {
       note: 7,
     };
   }
+
+  return map;
+}
+
+/**
+ * 동일 의미의 컬럼이 중복 존재하는 시트에서도 비어 있지 않은 값을 찾아 읽기 위한 후보 인덱스 맵
+ */
+function buildDeviceHeaderCandidates_(headers) {
+  const map = {};
+  const normalizedList = (headers || []).map(normalizeHeaderKey_);
+
+  Object.keys(DEVICE_HEADER_ALIASES).forEach(function (canonical) {
+    const aliases = DEVICE_HEADER_ALIASES[canonical];
+    const indices = [];
+    for (let i = 0; i < normalizedList.length; i++) {
+      if (aliases.indexOf(normalizedList[i]) !== -1) {
+        indices.push(i);
+      }
+    }
+    if (indices.length > 0) {
+      map[canonical] = indices;
+    }
+  });
 
   return map;
 }
@@ -1754,6 +1796,7 @@ function readDevicesAsObjects_() {
 
   const headers = values[0];
   const idx = buildDeviceHeaderIndex_(headers);
+  const candidates = buildDeviceHeaderCandidates_(headers);
   const validLocations = ['교실', '보관', '수리'];
   const validStatuses = ['정상', '고장', '분실', '수리중'];
   const result = [];
@@ -1761,6 +1804,15 @@ function readDevicesAsObjects_() {
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
     const getCell = function (field) {
+      const cols = candidates[field];
+      if (cols && cols.length > 0) {
+        for (let k = 0; k < cols.length; k++) {
+          const c = cols[k];
+          if (c < row.length && row[c] !== null && row[c] !== undefined && String(row[c]).trim() !== '') {
+            return row[c];
+          }
+        }
+      }
       const col = idx[field];
       if (col === undefined || col >= row.length) return '';
       const v = row[col];
@@ -1853,6 +1905,7 @@ function readDevicesAsObjects_() {
       isEnrolled: resolvedEnroll,
       deviceType: resolvedDeviceType,
       deviceModel: resolvedDeviceType,
+      model: resolvedDeviceType,
       modelName: modelName || resolvedDeviceType,
       note: note,
       notes: note,
@@ -1901,7 +1954,9 @@ function deviceToAlignedRow_(d, colCount, idx, baseRow) {
   const enrollmentStatus = String(
     d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled !== undefined ? d.isEnrolled : ''
   ).trim();
-  const deviceType = String(d.deviceType || d.deviceModel || d.modelName || '').trim();
+  const deviceType = String(
+    d.deviceType || d.deviceModel || d.model || d.modelName || d['기기종류'] || ''
+  ).trim();
   const note = String(
     d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo !== undefined ? d.memo : ''
   ).trim();
@@ -1941,7 +1996,7 @@ function deviceToRow_(d) {
     String(d.deviceId || d.assetId || '').trim(),
     String(d.serial || d.serialNumber || '').trim(),
     String(d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled || '').trim(),
-    String(d.deviceType || d.deviceModel || d.modelName || '').trim(),
+    String(d.deviceType || d.deviceModel || d.model || d.modelName || d['기기종류'] || '').trim(),
     String(d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo || '').trim(),
   ];
 }

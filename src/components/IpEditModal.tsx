@@ -120,7 +120,14 @@ export function IpEditModal({
         );
 
       setSelectedModelId(matchedModel?.id || device.modelId || '');
-      setDeviceType(device.deviceType || matchedModel?.deviceType || device.modelName || '');
+      setDeviceType(
+        device.deviceModel ||
+          device.deviceType ||
+          device.model ||
+          matchedModel?.deviceType ||
+          device.modelName ||
+          ''
+      );
       setBrand(matchedModel?.brand || device.brand || '');
       setManufacturer(matchedModel?.manufacturer || device.manufacturer || '');
       setModelName(matchedModel?.modelName || device.modelName || '');
