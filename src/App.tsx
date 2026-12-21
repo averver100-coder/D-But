@@ -7,6 +7,7 @@ import {
   ChargerRecord,
   ChargerStatus,
   ClassSettingRecord,
+  ClassSummary,
   DeviceComponents,
   DeviceLocation,
   DeviceModelRecord,
@@ -534,6 +535,50 @@ export default function App() {
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '점검 저장 실패');
+    }
+  };
+
+  const handleQuickSaveChargerStatus = async (params: {
+    classSummary: ClassSummary;
+    chargerStatus: ChargerStatus;
+    note: string;
+    linkedCharger?: ChargerRecord;
+  }) => {
+    if (!session) return;
+    try {
+      // 1) 충전함 전용 점검 이력(deviceId: '') 기록 — 학생 기기 상태/메모 오염 없이 반별 충전함 상태 및 점검일 즉시 반영
+      let snap = await gasApi.recordInspection(session, {
+        grade: params.classSummary.grade,
+        classNum: params.classSummary.classNum,
+        chargerStatus: params.chargerStatus,
+        items: [
+          {
+            deviceId: '',
+            deviceStatus: '정상',
+            components: { pen: true, case: true, charger: true, handedOut: true },
+            memo: params.note,
+          },
+        ],
+      });
+
+      // 2) 최고관리자이고 연결된 충전함 마스터(Chargers 시트)가 있는 경우 마스터 상태/비고도 동기화
+      if (session.role === 'ADMIN' && params.linkedCharger) {
+        snap = await gasApi.upsertCharger(session, {
+          ...params.linkedCharger,
+          originalChargerId: params.linkedCharger.chargerId,
+          status: params.chargerStatus,
+          note: params.note,
+        });
+      }
+
+      setData(snap);
+      showToast(
+        'success',
+        `${params.classSummary.grade}학년 ${params.classSummary.classNum}반 충전함 상태(${params.chargerStatus})가 저장되었습니다.`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '충전함 상태 저장 실패');
+      throw err;
     }
   };
 
@@ -1069,12 +1114,14 @@ export default function App() {
                 <InspectionView
                   classSummaries={classSummaries}
                   chargers={data.chargers}
+                  inspections={data.inspections}
                   initialClassKey={inspectClassKey}
                   anomalyMap={anomalyMap}
                   commonWifiId={commonWifiId}
                   commonWifiPw={commonWifiPw}
                   spareCount={spareDevices.length}
                   onSaveInspection={handleSaveInspection}
+                  onQuickSaveChargerStatus={handleQuickSaveChargerStatus}
                   onCopyNetwork={handleCopyNetwork}
                   onCopyCommonWifi={handleCopyCommonWifi}
                   onOpenIpEdit={setIpEditTarget}

@@ -437,7 +437,7 @@ export function ClassDetailView({
                         {(
                           [
                             ['pen', '터치펜'],
-                            ['case', '케이스'],
+                            ['case', '키보드&케이스'],
                             ['charger', '충전기'],
                           ] as const
                         ).map(([key, label]) => {
@@ -465,7 +465,7 @@ export function ClassDetailView({
                       <span>
                         배부: <strong className="font-medium text-slate-700">{handedOut ? '배부됨' : '회수됨'}</strong>
                         {' · '}펜 {device.components.pen ? '정상' : '누락'}
-                        {' · '}케이스 {device.components.case ? '정상' : '누락'}
+                        {' · '}키보드&amp;케이스 {device.components.case ? '정상' : '누락'}
                         {' · '}충전기 {device.components.charger ? '정상' : '누락'}
                       </span>
                       {device.note && (

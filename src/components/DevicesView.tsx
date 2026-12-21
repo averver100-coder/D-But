@@ -1,16 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Check,
+  ChevronDown,
   Copy,
   Download,
   Edit3,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   LayoutGrid,
   List,
-  Lock,
-  Network,
   Pencil,
   Plus,
   QrCode,
@@ -22,20 +22,34 @@ import {
 } from 'lucide-react';
 import { DeviceRecord, IpAnomaly, UserRole } from '../types';
 import { downloadDevicesCsv } from '../utils/csvDiff';
+import { downloadDevicesExcel } from '../utils/excelExport';
 import {
   compareByStudentIdName,
   compareGradeClass,
   getDisplayStudentId,
+  parseStudentId,
 } from '../utils/gradeClassSort';
 import { matchKoreanName } from '../utils/koreanChosung';
 import { IpWarningBadges } from './IpWarningBadges';
 
 export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare';
+type GradeFilterValue = 'ALL' | 1 | 2 | 3;
+
+function resolveDeviceGrade(d: DeviceRecord): number | null {
+  if (d.grade != null && Number.isFinite(Number(d.grade)) && Number(d.grade) > 0) {
+    return Math.floor(Number(d.grade));
+  }
+  const sid = getDisplayStudentId(d) || d.studentId || '';
+  const parsed = parseStudentId(sid);
+  if (parsed.grade != null && parsed.grade > 0) return parsed.grade;
+  const firstDigit = sid.trim().match(/^([123])/);
+  return firstDigit ? Number(firstDigit[1]) : null;
+}
 
 const COMMON_NETWORK_ITEMS = [
-  { key: 'subnet', label: '서브넷 마스크', value: '255.255.252.0' },
-  { key: 'gateway', label: '게이트웨이', value: '10.248.171.254' },
-  { key: 'dns', label: 'DNS', value: '168.126.63.1' },
+  { key: 'subnet', shortLabel: '서브넷', label: '서브넷 마스크', value: '255.255.252.0' },
+  { key: 'gateway', shortLabel: 'GW', label: '게이트웨이', value: '10.248.171.254' },
+  { key: 'dns', shortLabel: 'DNS', label: 'DNS', value: '168.126.63.1' },
 ] as const;
 
 async function copyTextSafe(text: string): Promise<void> {
@@ -121,6 +135,7 @@ export function DevicesView({
   onNotify,
 }: DevicesViewProps) {
   const [filter, setFilter] = useState<DeviceFilterMode>(initialFilter);
+  const [gradeFilter, setGradeFilter] = useState<GradeFilterValue>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [enrollFilter, setEnrollFilter] = useState<string>('ALL');
@@ -130,12 +145,33 @@ export function DevicesView({
 
   // Common Wi-Fi & Network Info state
   const [showWifiPw, setShowWifiPw] = useState(false);
-  const [copiedCommonWifi, setCopiedCommonWifi] = useState(false);
   const [copiedNetKey, setCopiedNetKey] = useState<string | null>(null);
   const [editingWifi, setEditingWifi] = useState(false);
   const [draftWifiId, setDraftWifiId] = useState(commonWifiId);
   const [draftWifiPw, setDraftWifiPw] = useState(commonWifiPw);
   const [savingWifi, setSavingWifi] = useState(false);
+
+  // Export dropdown state
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
 
   useEffect(() => {
     setDraftWifiId(commonWifiId);
@@ -197,6 +233,22 @@ export function DevicesView({
     [devices, anomalyMap, spareCount]
   );
 
+  const gradeCounts = useMemo(() => {
+    const result: Record<GradeFilterValue, number> = {
+      ALL: devices.length,
+      1: 0,
+      2: 0,
+      3: 0,
+    };
+    for (const d of devices) {
+      const g = resolveDeviceGrade(d);
+      if (g === 1 || g === 2 || g === 3) {
+        result[g] += 1;
+      }
+    }
+    return result;
+  }, [devices]);
+
   const filtered = useMemo(() => {
     const trimmedQuery = query.trim();
     const q = trimmedQuery.toLowerCase();
@@ -207,6 +259,8 @@ export function DevicesView({
         if (filter === 'faulty' && d.status === '정상' && d.location !== '수리')
           return false;
         if (filter === 'spare' && d.location !== '보관') return false;
+        if (gradeFilter !== 'ALL' && resolveDeviceGrade(d) !== gradeFilter)
+          return false;
         if (yearFilter !== 'ALL' && String(d.purchaseYear ?? '') !== yearFilter)
           return false;
         if (typeFilter !== 'ALL' && displayType !== typeFilter)
@@ -243,7 +297,7 @@ export function DevicesView({
         );
       })
       .sort(compareByStudentIdName);
-  }, [devices, filter, yearFilter, typeFilter, enrollFilter, query, anomalyMap]);
+  }, [devices, filter, gradeFilter, yearFilter, typeFilter, enrollFilter, query, anomalyMap]);
 
   const groupedByClass = useMemo(() => {
     const groups = new Map<
@@ -284,12 +338,6 @@ export function DevicesView({
     }, 1500);
   };
 
-  const handleCopyCommon = () => {
-    onCopyCommonWifi();
-    setCopiedCommonWifi(true);
-    window.setTimeout(() => setCopiedCommonWifi(false), 1500);
-  };
-
   const handleCopyNetworkField = async (key: string, label: string, value: string) => {
     try {
       await copyTextSafe(value);
@@ -304,14 +352,19 @@ export function DevicesView({
   };
 
   const handleCopyAllNetworkInfo = async () => {
-    const text = COMMON_NETWORK_ITEMS.map((item) => `${item.label}: ${item.value}`).join('\n');
+    const wifiLines = [
+      `Wi-Fi ID: ${commonWifiId || '미설정'}`,
+      `PW: ${commonWifiPw || '미설정'}`,
+    ];
+    const netLines = COMMON_NETWORK_ITEMS.map((item) => `${item.label}: ${item.value}`);
+    const text = [...wifiLines, ...netLines].join('\n');
     try {
       await copyTextSafe(text);
       setCopiedNetKey('all');
       window.setTimeout(() => {
         setCopiedNetKey((prev) => (prev === 'all' ? null : prev));
       }, 1500);
-      onNotify?.('success', '공통 네트워크 정보(서브넷·게이트웨이·DNS)가 복사되었습니다.');
+      onNotify?.('success', '공통 Wi-Fi 및 네트워크 정보가 모두 복사되었습니다.');
     } catch {
       onNotify?.('error', '클립보드 복사에 실패했습니다.');
     }
@@ -338,23 +391,39 @@ export function DevicesView({
     onNotify?.('success', `${filename} (${filtered.length}건) 다운로드되었습니다.`);
   };
 
+  const handleDownloadExcel = () => {
+    if (filtered.length === 0) {
+      onNotify?.('error', '엑셀로 추출할 기기 목록이 없습니다.');
+      return;
+    }
+    const scopeLabel = gradeFilter === 'ALL' ? '전체' : `${gradeFilter}학년`;
+    const filename = downloadDevicesExcel(filtered, scopeLabel);
+    onNotify?.('success', `${filename} (${filtered.length}건) 다운로드되었습니다.`);
+  };
+
+  const hasActiveFilter =
+    filter !== 'all' ||
+    gradeFilter !== 'ALL' ||
+    yearFilter !== 'ALL' ||
+    typeFilter !== 'ALL' ||
+    enrollFilter !== 'ALL' ||
+    query.trim().length > 0;
+
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+    <div className="space-y-3">
+      {/* Page Title & Primary Actions */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <h1 className="text-lg font-bold text-slate-900">기기 · 무선 IP 목록</h1>
-          <p className="text-xs text-slate-500">
-            학번, 이름, IP, 관리번호, 시리얼번호, 재학여부, 기기종류, 비고 순서로 조회·필터링합니다.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onOpenCreateDevice}
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-3.5 w-3.5" />
             개별 기기 등록
           </button>
 
@@ -362,101 +431,112 @@ export function DevicesView({
             <button
               type="button"
               onClick={onOpenCsvModal}
-              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
             >
-              <Upload className="h-4 w-4" />
+              <Upload className="h-3.5 w-3.5" />
               CSV 안전 일괄 업로드 (Diff)
             </button>
           )}
         </div>
       </div>
 
-      {/* Compact School-wide Common Wi-Fi Banner (Soft Indigo) */}
+      {/* [1줄] 공통 무선 인터넷 + 공통 네트워크 통합 바 */}
       <section
-        aria-label="전 기기 공통 무선 인터넷 설정"
-        className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 shadow-sm"
+        aria-label="공통 무선 인터넷 및 네트워크 정보"
+        className="rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-4 py-2"
       >
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-                <Wifi className="h-4 w-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-indigo-950">
-                    공통 무선 인터넷
-                  </span>
-                  {(!commonWifiId || !commonWifiPw) && (
-                    <span className="inline-flex items-center rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                      설정 필요
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-indigo-900/70">
-                  전 기기 동일 ID · PW 적용 (IP만 기기별 상이)
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-indigo-200/80 bg-white/85 px-3 py-1.5 text-xs">
-              <span className="font-mono text-slate-600">
-                ID:{' '}
-                {commonWifiId ? (
-                  <strong className="font-semibold text-indigo-950">{commonWifiId}</strong>
-                ) : (
-                  <span className="font-sans font-semibold text-amber-800">미설정</span>
-                )}
-              </span>
-              <span aria-hidden="true" className="text-indigo-200">
-                |
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-slate-600">
-                PW:{' '}
-                {commonWifiPw ? (
-                  <strong className="font-semibold text-indigo-950">
-                    {showWifiPw ? commonWifiPw : '••••••••'}
-                  </strong>
-                ) : (
-                  <span className="font-sans font-semibold text-amber-800">미설정</span>
-                )}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <Wifi className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span className="font-semibold text-indigo-900">Wi-Fi</span>
+              {commonWifiId ? (
                 <button
                   type="button"
-                  onClick={() => setShowWifiPw((v) => !v)}
-                  aria-label={showWifiPw ? '공통 비밀번호 숨기기' : '공통 비밀번호 보기'}
-                  title={showWifiPw ? '비밀번호 숨기기' : '비밀번호 보기'}
-                  className="inline-flex h-6 w-6 items-center justify-center rounded text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800"
+                  onClick={() => void handleCopyNetworkField('wifiId', 'Wi-Fi ID', commonWifiId)}
+                  title="Wi-Fi ID 복사"
+                  className="font-mono font-semibold text-slate-900 hover:text-indigo-700"
                 >
-                  {showWifiPw ? (
-                    <EyeOff className="h-3.5 w-3.5" />
-                  ) : (
-                    <Eye className="h-3.5 w-3.5" />
-                  )}
+                  {commonWifiId}
                 </button>
-              </span>
-            </div>
+              ) : (
+                <span className="font-semibold text-amber-700">미설정</span>
+              )}
+            </span>
+
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <span className="text-slate-400">/</span>
+              <span className="font-semibold text-slate-600">PW</span>
+              {commonWifiPw ? (
+                <strong className="font-mono font-semibold text-slate-900">
+                  {showWifiPw ? commonWifiPw : '••••••••'}
+                </strong>
+              ) : (
+                <span className="font-semibold text-amber-700">미설정</span>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowWifiPw((v) => !v)}
+                aria-label={showWifiPw ? '공통 비밀번호 숨기기' : '공통 비밀번호 보기'}
+                title={showWifiPw ? '비밀번호 숨기기' : '비밀번호 보기'}
+                className="inline-flex h-5 w-5 items-center justify-center rounded text-indigo-500 hover:bg-indigo-100 hover:text-indigo-800"
+              >
+                {showWifiPw ? (
+                  <EyeOff className="h-3 w-3" />
+                ) : (
+                  <Eye className="h-3 w-3" />
+                )}
+              </button>
+            </span>
+
+            {COMMON_NETWORK_ITEMS.map((item) => {
+              const isCopied = copiedNetKey === item.key;
+              return (
+                <React.Fragment key={item.key}>
+                  <span aria-hidden="true" className="hidden text-indigo-200 sm:inline">
+                    |
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyNetworkField(item.key, item.label, item.value)}
+                    title={`${item.label} 클릭 복사`}
+                    className={`inline-flex items-center gap-1 rounded px-1 py-0.5 transition-colors whitespace-nowrap ${
+                      isCopied
+                        ? 'bg-emerald-100 text-emerald-900'
+                        : 'text-slate-600 hover:bg-indigo-100/70 hover:text-indigo-950'
+                    }`}
+                  >
+                    <span className="font-medium text-slate-500">{item.shortLabel}</span>
+                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                      {item.value}
+                    </span>
+                    {isCopied && <Check className="h-3 w-3 text-emerald-600" />}
+                  </button>
+                </React.Fragment>
+              );
+            })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={handleCopyCommon}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 text-xs font-semibold text-indigo-900 hover:bg-indigo-100/70 whitespace-nowrap"
+              onClick={() => void handleCopyAllNetworkInfo()}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 text-[11px] font-semibold text-indigo-900 transition-colors hover:bg-indigo-100/70 whitespace-nowrap"
             >
-              {copiedCommonWifi ? (
+              {copiedNetKey === 'all' ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <Check className="h-3 w-3 text-emerald-600" />
                   복사됨
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5 text-indigo-600" />
-                  공통 ID/PW 복사
+                  <Copy className="h-3 w-3 text-indigo-600" />
+                  복사
                 </>
               )}
             </button>
 
-            {role === 'ADMIN' ? (
+            {role === 'ADMIN' && (
               <button
                 type="button"
                 onClick={() => {
@@ -464,29 +544,24 @@ export function DevicesView({
                   setDraftWifiPw(commonWifiPw);
                   setEditingWifi((v) => !v);
                 }}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   editingWifi
                     ? 'border border-indigo-300 bg-white text-indigo-900 hover:bg-indigo-100/60'
-                    : 'bg-indigo-600 text-white shadow-xs hover:bg-indigo-700'
+                    : 'bg-indigo-600 text-white hover:bg-indigo-700'
                 }`}
               >
                 {editingWifi ? (
                   <>
-                    <X className="h-3.5 w-3.5" />
+                    <X className="h-3 w-3" />
                     닫기
                   </>
                 ) : (
                   <>
-                    <Pencil className="h-3.5 w-3.5" />
-                    ADMIN 수정
+                    <Pencil className="h-3 w-3" />
+                    수정
                   </>
                 )}
               </button>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-800/70 whitespace-nowrap">
-                <Lock className="h-3 w-3" />
-                최고관리자만 수정 가능
-              </span>
             )}
           </div>
         </div>
@@ -495,10 +570,10 @@ export function DevicesView({
         {role === 'ADMIN' && editingWifi && (
           <form
             onSubmit={handleSaveCommonWifiSubmit}
-            className="mt-3.5 grid grid-cols-1 gap-3 border-t border-indigo-200/80 pt-3.5 sm:grid-cols-12 sm:items-end"
+            className="mt-2.5 grid grid-cols-1 gap-2.5 border-t border-indigo-200/80 pt-2.5 sm:grid-cols-12 sm:items-end"
           >
             <div className="sm:col-span-5">
-              <label className="block text-xs font-semibold text-indigo-950">
+              <label className="block text-[11px] font-semibold text-indigo-950">
                 공통 무선 인터넷 ID
               </label>
               <input
@@ -506,12 +581,12 @@ export function DevicesView({
                 required
                 value={draftWifiId}
                 onChange={(e) => setDraftWifiId(e.target.value)}
-                placeholder="예: sangil-dibeot"
-                className="mt-1 h-9 w-full rounded-lg border border-indigo-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                placeholder="예: senWiFi_Free_5G"
+                className="mt-1 h-8 w-full rounded-md border border-indigo-200 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
               />
             </div>
             <div className="sm:col-span-5">
-              <label className="block text-xs font-semibold text-indigo-950">
+              <label className="block text-[11px] font-semibold text-indigo-950">
                 공통 무선 인터넷 비밀번호
               </label>
               <input
@@ -520,14 +595,14 @@ export function DevicesView({
                 value={draftWifiPw}
                 onChange={(e) => setDraftWifiPw(e.target.value)}
                 placeholder="예: smg!2026wifi"
-                className="mt-1 h-9 w-full rounded-lg border border-indigo-200 bg-white px-3 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
+                className="mt-1 h-8 w-full rounded-md border border-indigo-200 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
               />
             </div>
             <div className="sm:col-span-2 flex justify-end">
               <button
                 type="submit"
                 disabled={savingWifi}
-                className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex h-8 w-full items-center justify-center gap-1 rounded-md bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
               >
                 <Save className="h-3.5 w-3.5" />
                 {savingWifi ? '저장 중...' : '저장'}
@@ -537,222 +612,267 @@ export function DevicesView({
         )}
       </section>
 
-      {/* Compact Single-Line Common Network Info Card (Subnet / Gateway / DNS) */}
-      <section
-        aria-label="공통 네트워크 정보"
-        className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 whitespace-nowrap">
-              <Network className="h-3.5 w-3.5 text-indigo-600" />
-              <span>공통 네트워크</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {COMMON_NETWORK_ITEMS.map((item) => {
-                const isCopied = copiedNetKey === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => void handleCopyNetworkField(item.key, item.label, item.value)}
-                    title={`${item.label} 복사 (${item.value})`}
-                    className={`group inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors whitespace-nowrap ${
-                      isCopied
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                        : 'border-slate-200 bg-slate-50/80 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60 hover:text-indigo-950'
-                    }`}
-                  >
-                    <span className="font-medium text-slate-500 group-hover:text-indigo-700">
-                      {item.label}
-                    </span>
-                    <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                      {item.value}
-                    </span>
-                    {isCopied ? (
-                      <Check className="h-3 w-3 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-slate-400 group-hover:text-indigo-600" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void handleCopyAllNetworkInfo()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-200 hover:bg-indigo-50/60 hover:text-indigo-900 whitespace-nowrap shrink-0"
+      {/* [2줄] 학년 세그먼트 탭 + 상태 알약 뱃지 + 검색창 한 줄 통합 */}
+      <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 좌측: 학년 세그먼트 탭 */}
+          <div
+            role="tablist"
+            aria-label="학년별 기기 필터"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
           >
-            {copiedNetKey === 'all' ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                전체 복사됨
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5 text-slate-500" />
-                전체 복사
-              </>
-            )}
-          </button>
-        </div>
-      </section>
-
-      {/* Primary Status Tabs + Multi-Dimensional MDM Filters */}
-      <div className="space-y-3">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1">
             {(
               [
-                ['all', '전체 기기'],
-                ['ip-warning', 'IP 경고'],
-                ['faulty', '고장 · 수리'],
-                ['spare', '예비 보관'],
+                ['ALL', '전체'],
+                [1, '1학년'],
+                [2, '2학년'],
+                [3, '3학년'],
               ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setFilter(key)}
-                className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
-                  filter === key
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {label} ({counts[key]})
-              </button>
-            ))}
+            ).map(([key, label]) => {
+              const active = gradeFilter === key;
+              const count = gradeCounts[key];
+              const isEmpty = key !== 'ALL' && count === 0;
+              return (
+                <button
+                  key={String(key)}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setGradeFilter(key)}
+                  className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    active
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : isEmpty
+                      ? 'text-slate-400 hover:bg-white/60 hover:text-slate-600'
+                      : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      active
+                        ? 'text-slate-300'
+                        : isEmpty
+                        ? 'text-slate-300'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    ({count})
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          <div className="relative lg:w-[26rem]">
-            <QrCode className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="학번, 이름/초성, IP(예: 61, 170.61), 관리번호, 시리얼 검색"
-              className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-9 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="검색어 지우기"
-                title="검색어 지우기"
-                className="absolute top-1/2 right-2.5 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
+          {/* 중앙: 상태 필터 컴팩트 알약 뱃지 ('전체' 중복 제거, 토글 해제 지원) */}
+          <div
+            role="group"
+            aria-label="상태 필터"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {(
+              [
+                ['ip-warning', 'IP 경고', 'border-red-200 bg-red-50 text-red-700', 'bg-red-600 text-white border-red-600'],
+                ['faulty', '고장·수리', 'border-amber-200 bg-amber-50 text-amber-800', 'bg-amber-500 text-white border-amber-500'],
+                ['spare', '예비 보관', 'border-slate-200 bg-white text-slate-600', 'bg-slate-800 text-white border-slate-800'],
+              ] as const
+            ).map(([key, label, idleTone, activeTone]) => {
+              const active = filter === key;
+              const count = counts[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setFilter((prev) => (prev === key ? 'all' : key))}
+                  className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    active
+                      ? activeTone
+                      : count > 0
+                      ? `${idleTone} hover:brightness-95`
+                      : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50 hover:text-slate-600'
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span className={`font-mono ${active ? 'text-white/85' : 'opacity-75'}`}>
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Secondary Filter Dropdowns */}
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="도입연도 필터"
-            value={yearFilter}
-            onChange={(e) => setYearFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="ALL">도입연도 전체</option>
-            {availableYears.map((y) => (
-              <option key={y} value={String(y)}>
-                {y}년형
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="기기종류 필터"
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="ALL">기기종류 전체</option>
-            {availableTypes.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="재학여부 필터"
-            value={enrollFilter}
-            onChange={(e) => setEnrollFilter(e.target.value)}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="ALL">재학여부 전체</option>
-            {availableEnrollments.map((st) => (
-              <option key={st} value={st}>
-                {st}
-              </option>
-            ))}
-          </select>
-
-          {(yearFilter !== 'ALL' || typeFilter !== 'ALL' || enrollFilter !== 'ALL' || query.trim()) && (
+        {/* 우측: 검색창 */}
+        <div className="relative w-full xl:w-80 xl:shrink-0">
+          <QrCode className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="학번, 이름/초성, IP, 관리번호, 시리얼"
+            className="h-9 w-full rounded-lg border border-slate-200 bg-white pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+          />
+          {query && (
             <button
               type="button"
-              onClick={() => {
-                setYearFilter('ALL');
-                setTypeFilter('ALL');
-                setEnrollFilter('ALL');
-                setQuery('');
-              }}
-              className="h-9 rounded-lg px-2.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              onClick={() => setQuery('')}
+              aria-label="검색어 지우기"
+              title="검색어 지우기"
+              className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
             >
-              필터 초기화
+              <X className="h-3.5 w-3.5" />
             </button>
           )}
+        </div>
+      </div>
 
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="목록 보기 방식"
-              className="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5"
-            >
-              <button
-                type="button"
-                onClick={() => setViewMode('list')}
-                className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  viewMode === 'list'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <List className="h-3.5 w-3.5" />
-                목록
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('grouped')}
-                className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  viewMode === 'grouped'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                학년·반별
-              </button>
-            </div>
+      {/* [3줄] 세부 필터 + 보기 전환 + 내보내기 드롭다운 */}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="도입연도 필터"
+          value={yearFilter}
+          onChange={(e) => setYearFilter(e.target.value)}
+          className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+        >
+          <option value="ALL">도입연도</option>
+          {availableYears.map((y) => (
+            <option key={y} value={String(y)}>
+              {y}년형
+            </option>
+          ))}
+        </select>
 
-            <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-              검색 결과 {filtered.length}대
-            </span>
+        <select
+          aria-label="기기종류 필터"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+          className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+        >
+          <option value="ALL">기기종류</option>
+          {availableTypes.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="재학여부 필터"
+          value={enrollFilter}
+          onChange={(e) => setEnrollFilter(e.target.value)}
+          className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+        >
+          <option value="ALL">재학여부</option>
+          {availableEnrollments.map((st) => (
+            <option key={st} value={st}>
+              {st}
+            </option>
+          ))}
+        </select>
+
+        {hasActiveFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setFilter('all');
+              setGradeFilter('ALL');
+              setYearFilter('ALL');
+              setTypeFilter('ALL');
+              setEnrollFilter('ALL');
+              setQuery('');
+            }}
+            className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap"
+          >
+            <X className="h-3 w-3" />
+            필터 초기화
+          </button>
+        )}
+
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+            검색 결과 <strong className="font-semibold text-slate-800">{filtered.length}</strong>대
+          </span>
+
+          <div
+            role="group"
+            aria-label="목록 보기 방식"
+            className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+          >
             <button
               type="button"
-              onClick={handleDownloadCsv}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0"
+              onClick={() => setViewMode('list')}
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'list'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="h-3 w-3" />
+              목록
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grouped')}
+              className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                viewMode === 'grouped'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <LayoutGrid className="h-3 w-3" />
+              반별
+            </button>
+          </div>
+
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={exportMenuOpen}
+              onClick={() => setExportMenuOpen((v) => !v)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5 text-slate-600" />
-              CSV 다운로드
+              내보내기
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                  exportMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
             </button>
+
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 z-20 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    handleDownloadExcel();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
+                >
+                  <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
+                  <span>엑셀 다운로드 (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    handleDownloadCsv();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                >
+                  <Download className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span>CSV 다운로드 (.csv)</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

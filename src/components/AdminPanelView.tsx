@@ -49,6 +49,7 @@ import { isDeviceInTargetScope } from '../utils/ipValidation';
 import { DeviceModelManager } from './DeviceModelManager';
 import { ChargerManager } from './ChargerManager';
 import { DistributionPolicyManager } from './DistributionPolicyManager';
+import { normalizeSymptomDisplayText } from './SymptomQuickPicker';
 
 interface AdminPanelViewProps {
   data: AppDataSnapshot;
@@ -1408,7 +1409,9 @@ export function AdminPanelView({
                           {log.action}
                         </span>
                       </td>
-                      <td className="px-5 py-3 text-slate-600">{log.detail}</td>
+                      <td className="px-5 py-3 text-slate-600">
+                        {normalizeSymptomDisplayText(log.detail)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

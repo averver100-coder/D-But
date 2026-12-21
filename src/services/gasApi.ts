@@ -2080,7 +2080,10 @@ export const gasApi = {
           const joined = model.defaultComponents.join(' ');
           d.components = {
             pen: joined.includes('펜'),
-            case: joined.includes('케이스') || joined.includes('파우치'),
+            case:
+              joined.includes('케이스') ||
+              joined.includes('키보드') ||
+              joined.includes('파우치'),
             charger: joined.includes('충전기'),
             handedOut: d.components?.handedOut ?? d.location === '교실',
           };

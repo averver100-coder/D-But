@@ -61,7 +61,10 @@ function deriveComponentsFromModel(
   const joined = model.defaultComponents.join(' ');
   return {
     pen: joined.includes('펜'),
-    case: joined.includes('케이스') || joined.includes('파우치'),
+    case:
+      joined.includes('케이스') ||
+      joined.includes('키보드') ||
+      joined.includes('파우치'),
     charger: joined.includes('충전기'),
     handedOut,
   };

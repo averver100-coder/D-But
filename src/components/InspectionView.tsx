@@ -16,10 +16,12 @@ import {
   DeviceComponents,
   DeviceRecord,
   DeviceStatus,
+  InspectionRecord,
   IpAnomaly,
 } from '../types';
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
+import { ChargerOverviewPanel } from './ChargerOverviewPanel';
 import { compareGradeClass } from '../utils/gradeClassSort';
 import {
   FrequentSymptom,
@@ -37,6 +39,7 @@ interface InspectionDraft {
 interface InspectionViewProps {
   classSummaries: ClassSummary[];
   chargers: ChargerRecord[];
+  inspections: InspectionRecord[];
   initialClassKey: string | null;
   anomalyMap: Map<string, IpAnomaly[]>;
   commonWifiId: string;
@@ -52,6 +55,12 @@ interface InspectionViewProps {
       components: DeviceComponents;
       memo: string;
     }[];
+  }) => Promise<void>;
+  onQuickSaveChargerStatus: (params: {
+    classSummary: ClassSummary;
+    chargerStatus: ChargerStatus;
+    note: string;
+    linkedCharger?: ChargerRecord;
   }) => Promise<void>;
   onCopyNetwork: (device: DeviceRecord) => void;
   onCopyCommonWifi: () => void;
@@ -71,12 +80,14 @@ const HARDWARE_FAULT_SYMPTOMS: FrequentSymptom[] = [
 export function InspectionView({
   classSummaries,
   chargers,
+  inspections,
   initialClassKey,
   anomalyMap,
   commonWifiId,
   commonWifiPw,
   spareCount,
   onSaveInspection,
+  onQuickSaveChargerStatus,
   onCopyNetwork,
   onCopyCommonWifi,
   onOpenIpEdit,
@@ -90,6 +101,7 @@ export function InspectionView({
     [classSummaries]
   );
 
+  const [subTab, setSubTab] = useState<'class' | 'chargers'>('class');
   const [selectedKey, setSelectedKey] = useState<string>(
     initialClassKey || targetClassSummaries[0]?.key || ''
   );
@@ -263,13 +275,13 @@ export function InspectionView({
 
       if (!isRemoving) {
         if (symptom === '펜 분실') nextComponents.pen = false;
-        if (symptom === '케이스 파손') nextComponents.case = false;
+        if (symptom === '키보드&케이스 파손') nextComponents.case = false;
         if (HARDWARE_FAULT_SYMPTOMS.includes(symptom) && nextStatus === '정상') {
           nextStatus = '고장';
         }
       } else {
         if (symptom === '펜 분실') nextComponents.pen = true;
-        if (symptom === '케이스 파손') nextComponents.case = true;
+        if (symptom === '키보드&케이스 파손') nextComponents.case = true;
       }
 
       return {
@@ -341,6 +353,14 @@ export function InspectionView({
     }, 1500);
   };
 
+  const chargerAlertCount = useMemo(
+    () =>
+      targetClassSummaries.filter(
+        (c) => c.chargerStatus === '일부불량' || c.chargerStatus === '점검필요'
+      ).length,
+    [targetClassSummaries]
+  );
+
   if (!currentClass) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -350,19 +370,77 @@ export function InspectionView({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Compact Grade-Filtered Responsive Class Grid (No Horizontal Scroll) */}
-      <section
-        aria-label="점검 학급 선택"
-        className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
-      >
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-baseline gap-2">
-            <h1 className="text-lg font-bold text-slate-900">튜터 반별 점검</h1>
-            <span className="text-xs text-slate-500">
-              대상 {visibleClassSummaries.length}개 학급
+    <div className="space-y-4">
+      {/* Sub-tab Switcher: 반별 점검 | 충전함 전체 현황 */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="튜터 점검 보기 전환"
+          className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'class'}
+            onClick={() => setSubTab('class')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold transition-colors whitespace-nowrap ${
+              subTab === 'class'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            반별 점검
+            <span className="font-mono text-[11px] font-medium text-slate-400">
+              ({targetClassSummaries.length})
             </span>
-          </div>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'chargers'}
+            onClick={() => setSubTab('chargers')}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold transition-colors whitespace-nowrap ${
+              subTab === 'chargers'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BatteryCharging className="h-3.5 w-3.5" />
+            충전함 전체 현황
+            {chargerAlertCount > 0 && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">
+                {chargerAlertCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'chargers' ? (
+        <ChargerOverviewPanel
+          classSummaries={targetClassSummaries}
+          chargers={chargers}
+          inspections={inspections}
+          onQuickSaveChargerStatus={onQuickSaveChargerStatus}
+          onGoInspectClass={(classKey) => {
+            setSelectedKey(classKey);
+            setSubTab('class');
+          }}
+        />
+      ) : (
+        <>
+          {/* Compact Grade-Filtered Responsive Class Grid (No Horizontal Scroll) */}
+          <section
+            aria-label="점검 학급 선택"
+            className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+          >
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h1 className="text-lg font-bold text-slate-900">튜터 반별 점검</h1>
+                <span className="text-xs text-slate-500">
+                  대상 {visibleClassSummaries.length}개 학급
+                </span>
+              </div>
 
           {/* Grade Segmented Filter */}
           <div
@@ -718,7 +796,7 @@ export function InspectionView({
                   {(
                     [
                       ['pen', '펜'],
-                      ['case', '케이스'],
+                      ['case', '키보드&케이스'],
                       ['charger', '충전기'],
                     ] as const
                   ).map(([key, label]) => {
@@ -772,6 +850,8 @@ export function InspectionView({
           );
         })}
       </section>
+        </>
+      )}
     </div>
   );
 }

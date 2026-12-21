@@ -28,7 +28,7 @@ interface DeviceModelManagerProps {
 const DEVICE_TYPE_OPTIONS = ['태블릿', '웨일북', '노트북', '크롬북'];
 const BRAND_SUGGESTIONS = ['갤럭시', '아이패드', '웨일북', 'LG그램', '크롬북'];
 const MANUFACTURER_SUGGESTIONS = ['삼성전자', '애플', 'LG전자', '레노버', '에이서'];
-const COMPONENT_PRESETS = ['S펜', '충전기', '케이스', '보호 파우치', '키보드 커버'];
+const COMPONENT_PRESETS = ['S펜', '충전기', '키보드&케이스', '보호 파우치'];
 
 const TARGET_GRADES = [
   { grade: 1, label: '1학년', defaultYear: 2026 },
@@ -75,7 +75,7 @@ export function DeviceModelManager({
   const [defaultComponents, setDefaultComponents] = useState<string[]>([
     'S펜',
     '충전기',
-    '케이스',
+    '키보드&케이스',
   ]);
   const [customComponent, setCustomComponent] = useState('');
   const [note, setNote] = useState('');
@@ -179,7 +179,7 @@ export function DeviceModelManager({
     setManufacturer('삼성전자');
     setModelName('');
     setPurchaseYear('2026');
-    setDefaultComponents(['S펜', '충전기', '케이스']);
+    setDefaultComponents(['S펜', '충전기', '키보드&케이스']);
     setCustomComponent('');
     setNote('');
   };
@@ -775,7 +775,7 @@ export function DeviceModelManager({
                     className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
                   <span>
-                    선택한 모델의 기본 구성품(S펜·충전기·케이스)도 함께 동기화 (학생 배부 여부는 기존 값 유지)
+                    선택한 모델의 기본 구성품(S펜·충전기·키보드&amp;케이스)도 함께 동기화 (학생 배부 여부는 기존 값 유지)
                   </span>
                 </label>
 

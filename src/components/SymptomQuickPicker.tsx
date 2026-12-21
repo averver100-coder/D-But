@@ -4,7 +4,7 @@ export const FREQUENT_SYMPTOMS = [
   '펜 분실',
   '액정 불량',
   '충전 불량',
-  '케이스 파손',
+  '키보드&케이스 파손',
   '배터리 광탈',
   '전원 불량',
   '네트워크 오류',
@@ -15,27 +15,47 @@ export const OTHER_SYMPTOM_LABEL = '기타(직접 입력)' as const;
 export type FrequentSymptom = (typeof FREQUENT_SYMPTOMS)[number];
 
 /**
+ * Legacy compatibility: converts standalone "케이스 파손" into "키보드&케이스 파손"
+ * without doubling when already prefixed with "키보드&".
+ */
+export function normalizeSymptomDisplayText(text: string): string {
+  if (!text) return '';
+  return text.replace(/키보드\s*&\s*케이스\s*파손|케이스\s*파손/g, '키보드&케이스 파손');
+}
+
+function toCanonicalSymptomToken(token: string): string {
+  const trimmed = token.trim();
+  if (!trimmed) return '';
+  if (trimmed === '케이스 파손' || trimmed === '케이스파손' || trimmed === '키보드&케이스파손') {
+    return '키보드&케이스 파손';
+  }
+  return trimmed;
+}
+
+/**
  * Toggles a symptom label cleanly inside a dot-separated memo/symptom string.
  */
 export function toggleSymptomInText(currentText: string, symptom: string): string {
+  const canonicalTarget = toCanonicalSymptomToken(symptom);
   const parts = currentText
     .split(/[·,]+/)
-    .map((s) => s.trim())
+    .map(toCanonicalSymptomToken)
     .filter(Boolean);
 
-  const exists = parts.includes(symptom);
+  const exists = parts.includes(canonicalTarget);
   const nextParts = exists
-    ? parts.filter((p) => p !== symptom)
-    : [...parts, symptom];
+    ? parts.filter((p) => p !== canonicalTarget)
+    : [...parts, canonicalTarget];
 
   return nextParts.join(' · ');
 }
 
 export function hasSymptomInText(currentText: string, symptom: string): boolean {
+  const canonicalTarget = toCanonicalSymptomToken(symptom);
   return currentText
     .split(/[·,]+/)
-    .map((s) => s.trim())
-    .includes(symptom);
+    .map(toCanonicalSymptomToken)
+    .includes(canonicalTarget);
 }
 
 interface SymptomQuickPickerProps {

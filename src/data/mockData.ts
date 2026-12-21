@@ -47,7 +47,7 @@ export function createInitialMockState(): MockDatabaseState {
       manufacturer: '레노버',
       modelName: 'Whalebook 2',
       purchaseYear: 2026,
-      defaultComponents: ['충전기', '케이스'],
+      defaultComponents: ['충전기', '키보드&케이스'],
       note: '2026학년도 신입생(1학년) 보급형 모델',
     },
     {
@@ -57,7 +57,7 @@ export function createInitialMockState(): MockDatabaseState {
       manufacturer: '삼성전자',
       modelName: 'Galaxy Tab S9 FE',
       purchaseYear: 2025,
-      defaultComponents: ['S펜', '충전기', '케이스'],
+      defaultComponents: ['S펜', '충전기', '키보드&케이스'],
       note: '2025학년도 2학년 보급형 모델 (S펜 기본 포함)',
     },
     {
@@ -67,7 +67,7 @@ export function createInitialMockState(): MockDatabaseState {
       manufacturer: '삼성전자',
       modelName: 'Galaxy Tab S6 Lite',
       purchaseYear: 2024,
-      defaultComponents: ['S펜', '충전기', '케이스'],
+      defaultComponents: ['S펜', '충전기', '키보드&케이스'],
       note: '2024학년도 3학년 보급형 모델',
     },
   ];

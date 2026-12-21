@@ -1488,7 +1488,10 @@ function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
       const joined = model.defaultComponents.join(' ');
       patch.components = JSON.stringify({
         pen: joined.indexOf('펜') !== -1,
-        case: joined.indexOf('케이스') !== -1 || joined.indexOf('파우치') !== -1,
+        case:
+          joined.indexOf('케이스') !== -1 ||
+          joined.indexOf('키보드') !== -1 ||
+          joined.indexOf('파우치') !== -1,
         charger: joined.indexOf('충전기') !== -1,
         handedOut: existingHandedOut,
       });

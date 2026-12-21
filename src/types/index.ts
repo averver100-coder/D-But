@@ -51,7 +51,7 @@ export interface DeviceModelRecord {
   manufacturer: string; // 제조사 (예: 삼성전자, 애플, LG전자, 레노버)
   modelName: string; // 모델명 (예: Galaxy Tab S9 FE, Whalebook 2)
   purchaseYear: number | null; // 도입년도 (예: 2024, 2025, 2026)
-  defaultComponents: string[]; // 기본 구성품 (예: ['S펜', '충전기', '케이스'])
+  defaultComponents: string[]; // 기본 구성품 (예: ['S펜', '충전기', '키보드&케이스'])
   note: string; // 비고
 }
 

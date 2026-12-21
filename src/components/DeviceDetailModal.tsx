@@ -169,7 +169,7 @@ export function DeviceDetailModal({
           <div>
             <dt className="text-slate-500">구성품</dt>
             <dd className="mt-0.5 font-medium text-slate-800">
-              펜 {device.components.pen ? '정상' : '누락'} · 케이스{' '}
+              펜 {device.components.pen ? '정상' : '누락'} · 키보드&amp;케이스{' '}
               {device.components.case ? '정상' : '누락'} · 충전기{' '}
               {device.components.charger ? '정상' : '누락'}
             </dd>

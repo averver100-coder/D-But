@@ -11,6 +11,7 @@ import { DeviceRecord, IssueRecord, IssueStatus } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
 import {
   FrequentSymptom,
+  normalizeSymptomDisplayText,
   SymptomQuickPicker,
   toggleSymptomInText,
 } from './SymptomQuickPicker';
@@ -59,6 +60,7 @@ export function IssuesView({
         iss.id.toLowerCase().includes(q) ||
         iss.deviceId.toLowerCase().includes(q) ||
         iss.symptom.toLowerCase().includes(q) ||
+        normalizeSymptomDisplayText(iss.symptom).toLowerCase().includes(q) ||
         (dev?.studentName.toLowerCase().includes(q) ?? false) ||
         (dev?.deviceType.toLowerCase().includes(q) ?? false) ||
         (dev?.serial.toLowerCase().includes(q) ?? false)
@@ -218,7 +220,9 @@ export function IssuesView({
                       )}
                     </div>
 
-                    <p className="text-sm font-medium text-slate-900">{issue.symptom}</p>
+                    <p className="text-sm font-medium text-slate-900">
+                      {normalizeSymptomDisplayText(issue.symptom)}
+                    </p>
                     <p className="font-mono text-xs text-slate-500 tabular-nums">
                       접수 {formatShortDate(issue.reportedAt)} · 최종갱신{' '}
                       {formatShortDate(issue.updatedAt)}
