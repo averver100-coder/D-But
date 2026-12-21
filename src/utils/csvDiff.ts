@@ -374,8 +374,11 @@ function getKstDateString(date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-export function buildDevicesCsvContent(devices: DeviceRecord[]): string {
-  const sorted = [...devices].sort(compareByStudentIdName);
+export function buildDevicesCsvContent(
+  devices: DeviceRecord[],
+  preserveOrder = false
+): string {
+  const sorted = preserveOrder ? [...devices] : [...devices].sort(compareByStudentIdName);
   const rows = sorted.map((d) => {
     const studentId = getDisplayStudentId(d);
     return [
@@ -396,9 +399,12 @@ export function buildDevicesCsvContent(devices: DeviceRecord[]): string {
   return `\uFEFF${[STANDARD_CSV_HEADER_LINE, ...rows].join('\r\n')}`;
 }
 
-export function downloadDevicesCsv(devices: DeviceRecord[]): string {
+export function downloadDevicesCsv(
+  devices: DeviceRecord[],
+  preserveOrder = false
+): string {
   const filename = `디벗On_기기IP목록_${getKstDateString()}.csv`;
-  const csvContent = buildDevicesCsvContent(devices);
+  const csvContent = buildDevicesCsvContent(devices, preserveOrder);
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

@@ -51,9 +51,10 @@ function getDeviceModelText(d: DeviceRecord): string {
 
 export function downloadDevicesExcel(
   devices: DeviceRecord[],
-  scopeLabel = '전체'
+  scopeLabel = '전체',
+  preserveOrder = false
 ): string {
-  const sorted = [...devices].sort(compareByStudentIdName);
+  const sorted = preserveOrder ? [...devices] : [...devices].sort(compareByStudentIdName);
 
   const aoa: string[][] = [
     [...EXCEL_HEADERS],

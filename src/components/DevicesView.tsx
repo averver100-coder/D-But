@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowRightLeft,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   ChevronDown,
   Copy,
@@ -34,6 +37,55 @@ import { IpWarningBadges } from './IpWarningBadges';
 
 export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare';
 type GradeFilterValue = 'ALL' | 1 | 2 | 3;
+type SortKey = 'enrollment' | 'note';
+type SortDirection = 'asc' | 'desc';
+
+const ENROLLMENT_X_SET = new Set([
+  'X',
+  '×',
+  '✕',
+  '✖',
+  '✘',
+  '비재학',
+  '전출',
+  '자퇴',
+  '휴학',
+  '미재학',
+  '졸업',
+  '제적',
+  'FALSE',
+  'N',
+]);
+
+const ENROLLMENT_O_SET = new Set([
+  'O',
+  '○',
+  '◯',
+  '〇',
+  '●',
+  '재학',
+  'TRUE',
+  'Y',
+]);
+
+const getEnrollmentRank = (val: unknown): number => {
+  const s = String(val ?? '')
+    .trim()
+    .normalize('NFKC')
+    .replace(/\s+/g, '')
+    .toUpperCase();
+  if (!s) return 2;
+  // X 계열 (비재학, 전출, 자퇴, 휴학 등) -> 0
+  if (ENROLLMENT_X_SET.has(s)) {
+    return 0;
+  }
+  // O 계열 (재학) -> 1
+  if (ENROLLMENT_O_SET.has(s)) {
+    return 1;
+  }
+  // 빈 값/기타 -> 2
+  return 2;
+};
 
 function resolveDeviceGrade(d: DeviceRecord): number | null {
   if (d.grade != null && Number.isFinite(Number(d.grade)) && Number(d.grade) > 0) {
@@ -140,6 +192,7 @@ export function DevicesView({
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
   const [enrollFilter, setEnrollFilter] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'list' | 'grouped'>('list');
+  const [sortState, setSortState] = useState<{ key: SortKey; dir: SortDirection } | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -296,8 +349,31 @@ export function DevicesView({
           classNoToken.includes(q)
         );
       })
-      .sort(compareByStudentIdName);
-  }, [devices, filter, gradeFilter, yearFilter, typeFilter, enrollFilter, query, anomalyMap]);
+      .sort((a, b) => {
+        if (!sortState) return compareByStudentIdName(a, b);
+
+        if (sortState.key === 'enrollment') {
+          const rankA = getEnrollmentRank(a.enrollmentStatus);
+          const rankB = getEnrollmentRank(b.enrollmentStatus);
+          if (rankA === rankB) return compareByStudentIdName(a, b);
+          // 빈 값/기타(2)는 항상 맨 뒤로
+          if (rankA === 2) return 1;
+          if (rankB === 2) return -1;
+          // asc: 0(X 계열) 먼저 -> 1(O 계열), desc: 1(O 계열) 먼저 -> 0(X 계열)
+          return sortState.dir === 'asc' ? rankA - rankB : rankB - rankA;
+        }
+
+        // note (비고/과) 한글 가나다순, 빈 값은 항상 맨 뒤
+        const aNote = (a.note || '').trim();
+        const bNote = (b.note || '').trim();
+        if (!aNote && !bNote) return compareByStudentIdName(a, b);
+        if (!aNote) return 1;
+        if (!bNote) return -1;
+        const cmp = aNote.localeCompare(bNote, 'ko');
+        if (cmp !== 0) return sortState.dir === 'asc' ? cmp : -cmp;
+        return compareByStudentIdName(a, b);
+      });
+  }, [devices, filter, gradeFilter, yearFilter, typeFilter, enrollFilter, query, anomalyMap, sortState]);
 
   const groupedByClass = useMemo(() => {
     const groups = new Map<
@@ -382,23 +458,36 @@ export function DevicesView({
     }
   };
 
+  const handleToggleSort = (key: SortKey) => {
+    setSortState((prev) => {
+      if (!prev || prev.key !== key) return { key, dir: 'asc' };
+      if (prev.dir === 'asc') return { key, dir: 'desc' };
+      return null;
+    });
+  };
+
+  const visibleOrdered = useMemo(
+    () => (viewMode === 'grouped' ? groupedByClass.flatMap((g) => g.items) : filtered),
+    [viewMode, groupedByClass, filtered]
+  );
+
   const handleDownloadCsv = () => {
-    if (filtered.length === 0) {
+    if (visibleOrdered.length === 0) {
       onNotify?.('error', '다운로드할 기기 목록이 없습니다.');
       return;
     }
-    const filename = downloadDevicesCsv(filtered);
-    onNotify?.('success', `${filename} (${filtered.length}건) 다운로드되었습니다.`);
+    const filename = downloadDevicesCsv(visibleOrdered, true);
+    onNotify?.('success', `${filename} (${visibleOrdered.length}건) 다운로드되었습니다.`);
   };
 
   const handleDownloadExcel = () => {
-    if (filtered.length === 0) {
+    if (visibleOrdered.length === 0) {
       onNotify?.('error', '엑셀로 추출할 기기 목록이 없습니다.');
       return;
     }
     const scopeLabel = gradeFilter === 'ALL' ? '전체' : `${gradeFilter}학년`;
-    const filename = downloadDevicesExcel(filtered, scopeLabel);
-    onNotify?.('success', `${filename} (${filtered.length}건) 다운로드되었습니다.`);
+    const filename = downloadDevicesExcel(visibleOrdered, scopeLabel, true);
+    onNotify?.('success', `${filename} (${visibleOrdered.length}건) 다운로드되었습니다.`);
   };
 
   const hasActiveFilter =
@@ -879,6 +968,36 @@ export function DevicesView({
 
       {/* Standardized 8-Column Table (Matches CSV Header Order) */}
       {(() => {
+        const renderSortIcon = (key: SortKey) => {
+          if (sortState?.key !== key) {
+            return <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />;
+          }
+          return sortState.dir === 'asc' ? (
+            <ArrowUp className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+          ) : (
+            <ArrowDown className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+          );
+        };
+
+        const getAriaSort = (key: SortKey): 'ascending' | 'descending' | 'none' => {
+          if (sortState?.key !== key) return 'none';
+          return sortState.dir === 'asc' ? 'ascending' : 'descending';
+        };
+
+        const enrollSortTitle =
+          sortState?.key !== 'enrollment'
+            ? '재학여부 정렬 (클릭: 비재학·X 먼저 보기)'
+            : sortState.dir === 'asc'
+            ? '현재: 비재학(X) 먼저 보기 (클릭: 재학(O) 먼저 보기)'
+            : '현재: 재학(O) 먼저 보기 (클릭: 기본 학번 순)';
+
+        const noteSortTitle =
+          sortState?.key !== 'note'
+            ? '비고 정렬 (클릭: 가나다 오름차순)'
+            : sortState.dir === 'asc'
+            ? '현재: 가나다 오름차순 (클릭: 내림차순)'
+            : '현재: 가나다 내림차순 (클릭: 기본 학번 순)';
+
         const renderTableHeader = () => (
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -887,9 +1006,39 @@ export function DevicesView({
               <th className="min-w-[160px] px-3.5 py-3 text-left whitespace-nowrap">IP</th>
               <th className="min-w-[116px] px-3.5 py-3 text-left whitespace-nowrap">관리번호</th>
               <th className="min-w-[148px] px-3.5 py-3 text-left whitespace-nowrap">시리얼번호</th>
-              <th className="min-w-[80px] px-3.5 py-3 text-left whitespace-nowrap">재학여부</th>
+              <th
+                aria-sort={getAriaSort('enrollment')}
+                className={`min-w-[96px] px-3.5 py-3 text-left whitespace-nowrap transition-colors ${
+                  sortState?.key === 'enrollment' ? 'bg-blue-50/70 text-blue-700' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleToggleSort('enrollment')}
+                  title={enrollSortTitle}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                >
+                  <span>재학여부</span>
+                  {renderSortIcon('enrollment')}
+                </button>
+              </th>
               <th className="min-w-[100px] px-3.5 py-3 text-left whitespace-nowrap">기기종류</th>
-              <th className="min-w-[150px] px-3.5 py-3 text-left whitespace-nowrap">비고</th>
+              <th
+                aria-sort={getAriaSort('note')}
+                className={`min-w-[150px] px-3.5 py-3 text-left whitespace-nowrap transition-colors ${
+                  sortState?.key === 'note' ? 'bg-blue-50/70 text-blue-700' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleToggleSort('note')}
+                  title={noteSortTitle}
+                  className="inline-flex items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                >
+                  <span>비고</span>
+                  {renderSortIcon('note')}
+                </button>
+              </th>
               <th className="px-3.5 py-3 text-right whitespace-nowrap">관리</th>
             </tr>
           </thead>
@@ -898,14 +1047,9 @@ export function DevicesView({
         const renderRow = (d: DeviceRecord) => {
           const anomalies = anomalyMap.get(d.deviceId);
           const canSwap = d.location === '교실' && spareCount > 0;
-          const enrollUpper = (d.enrollmentStatus || '').trim().toUpperCase();
-          const isEnrolledActive =
-            d.enrollmentStatus === '재학' || enrollUpper === 'O' || enrollUpper === 'Y';
-          const inactiveStudent =
-            d.enrollmentStatus === '전출' ||
-            d.enrollmentStatus === '자퇴' ||
-            enrollUpper === 'X' ||
-            enrollUpper === 'N';
+          const enrollRank = getEnrollmentRank(d.enrollmentStatus);
+          const isEnrolledActive = enrollRank === 1;
+          const inactiveStudent = enrollRank === 0;
           const displaySid = getDisplayStudentId(d) || '-';
           const displayDeviceModel = getDisplayDeviceType(d) || '-';
 
