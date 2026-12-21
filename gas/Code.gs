@@ -4,7 +4,7 @@
  *
  * 필수 방어 로직:
  * 1. initSheets(): 6개 탭 자동 생성 (Users, Devices, Inspections, Issues, AuditLogs, Config)
- * 2. 모든 쓰기(doPost)에 LockService.getScriptLock().tryLock(10000) 적용
+ * 2. 모든 쓰기(doPost)에 LockService.getScriptLock().tryLock(15000) 적용 + try/finally 락 해제 보장
  * 3. 상태 변경 성공 시 Config.dataVersion 자동 갱신
  * 4. AuditLogs는 프론트 별도 호출 없이 doPost 내부에서 서버 강제 기록
  * 5. 백업: Config.BACKUP_FOLDER_ID 직접 참조 + 중복 트리거 삭제 후 재생성 + 수동 백업 1시간 쿨다운
@@ -189,136 +189,170 @@ function doGet(e) {
 }
 
 /**
- * POST 엔드포인트 — 모든 쓰기 요청에 ScriptLock(10초) + 버전 갱신 + 서버 강제 감사 로그 적용
+ * POST 엔드포인트 — 모든 쓰기 요청에 ScriptLock(15초) + try/finally 락 해제 보장 + 버전 갱신 + 서버 강제 감사 로그 적용
  */
 function doPost(e) {
+  let payload = {};
+  try {
+    payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (parseErr) {
+    return jsonResponse_({ ok: false, error: '요청 데이터 형식이 올바르지 않습니다.' });
+  }
+
+  const action = payload.action;
+  const actor = String(payload.actor || '');
+  const role = String(payload.role || '');
+
+  // 읽기 전용 로그인 검증은 쓰기 락 대기 없이 즉시 처리
+  if (action === 'login') {
+    try {
+      return jsonResponse_(handleLogin_(payload));
+    } catch (loginErr) {
+      return jsonResponse_({
+        ok: false,
+        error: String(loginErr && loginErr.message ? loginErr.message : loginErr),
+      });
+    }
+  }
+
   const lock = LockService.getScriptLock();
-  const acquired = lock.tryLock(10000);
+  const acquired = lock.tryLock(15000);
   if (!acquired) {
     return jsonResponse_({
       ok: false,
-      error: '다른 사용자가 점검/수정을 저장 중입니다. 잠시 후 다시 시도해 주세요. (Lock Timeout)',
+      error: '다른 사용자가 데이터를 저장 중입니다. 잠시 후 다시 시도해 주세요. (LockService)',
     });
   }
 
+  let directResponse = null;
+  let result = {};
+  let newVersion = '';
+
   try {
-    const payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    const action = payload.action;
-    const actor = String(payload.actor || '');
-    const role = String(payload.role || '');
-
-    if (action === 'login') {
-      return jsonResponse_(handleLogin_(payload));
-    }
-
     if (action === 'registerPin') {
-      return jsonResponse_(handleRegisterPin_(payload));
-    }
+      directResponse = handleRegisterPin_(payload);
+      SpreadsheetApp.flush();
+    } else if (action === 'requestPinReset') {
+      directResponse = handleRequestPinReset_(payload);
+      SpreadsheetApp.flush();
+    } else if (action === 'changeOwnPin') {
+      directResponse = handleChangeOwnPin_(payload);
+      SpreadsheetApp.flush();
+    } else {
+      // 쓰기 권한 확인
+      const authUser = verifyActor_(actor, role);
+      if (!authUser) {
+        directResponse = { ok: false, error: '유효하지 않은 사용자 세션입니다.' };
+      } else {
+        switch (action) {
+          case 'createDevice':
+            result = handleCreateDevice_(payload, authUser);
+            break;
+          case 'updateDeviceNetwork':
+            result = handleUpdateDeviceNetwork_(payload, authUser);
+            break;
+          case 'updateDeviceStatus':
+            result = handleUpdateDeviceStatus_(payload, authUser);
+            break;
+          case 'swapDevice':
+            result = handleSwapDevice_(payload, authUser);
+            break;
+          case 'recordInspection':
+            result = handleRecordInspection_(payload, authUser);
+            break;
+          case 'createIssue':
+            result = handleCreateIssue_(payload, authUser);
+            break;
+          case 'updateIssue':
+            result = handleUpdateIssue_(payload, authUser);
+            break;
+          case 'upsertDeviceModel':
+            requireAdmin_(authUser);
+            result = handleUpsertDeviceModel_(payload, authUser);
+            break;
+          case 'deleteDeviceModel':
+            requireAdmin_(authUser);
+            result = handleDeleteDeviceModel_(payload, authUser);
+            break;
+          case 'upsertCharger':
+            requireAdmin_(authUser);
+            result = handleUpsertCharger_(payload, authUser);
+            break;
+          case 'deleteCharger':
+            requireAdmin_(authUser);
+            result = handleDeleteCharger_(payload, authUser);
+            break;
+          case 'upsertUser':
+            requireAdmin_(authUser);
+            result = handleUpsertUser_(payload, authUser);
+            break;
+          case 'toggleUserStatus':
+            requireAdmin_(authUser);
+            result = handleToggleUserStatus_(payload, authUser);
+            break;
+          case 'resetUserPin':
+            requireAdmin_(authUser);
+            result = handleResetUserPin_(payload, authUser);
+            break;
+          case 'deleteUser':
+            requireAdmin_(authUser);
+            result = handleDeleteUser_(payload, authUser);
+            break;
+          case 'applyCsvDiff':
+            requireAdmin_(authUser);
+            result = handleApplyCsvDiff_(payload, authUser);
+            break;
+          case 'rolloverAcademicYear':
+            requireAdmin_(authUser);
+            result = handleRolloverAcademicYear_(authUser);
+            break;
+          case 'manualBackup':
+            requireAdmin_(authUser);
+            result = performSpreadsheetBackup_(authUser.name, authUser.role, true);
+            break;
+          case 'updateConfig':
+            requireAdmin_(authUser);
+            result = handleUpdateConfig_(payload, authUser);
+            break;
+          case 'updateDistributionPolicy':
+            requireAdmin_(authUser);
+            result = handleUpdateDistributionPolicy_(payload, authUser);
+            break;
+          default:
+            directResponse = { ok: false, error: '알 수 없는 POST action입니다: ' + action };
+            break;
+        }
 
-    if (action === 'requestPinReset') {
-      return jsonResponse_(handleRequestPinReset_(payload));
+        if (!directResponse) {
+          newVersion = bumpDataVersion_();
+          SpreadsheetApp.flush();
+        }
+      }
     }
+  } catch (err) {
+    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
+  } finally {
+    lock.releaseLock();
+  }
 
-    if (action === 'changeOwnPin') {
-      return jsonResponse_(handleChangeOwnPin_(payload));
-    }
+  if (directResponse) {
+    return jsonResponse_(directResponse);
+  }
 
-    // 쓰기 권한 확인
-    const authUser = verifyActor_(actor, role);
-    if (!authUser) {
-      return jsonResponse_({ ok: false, error: '유효하지 않은 사용자 세션입니다.' });
-    }
-
-    let result = {};
-    switch (action) {
-      case 'createDevice':
-        result = handleCreateDevice_(payload, authUser);
-        break;
-      case 'updateDeviceNetwork':
-        result = handleUpdateDeviceNetwork_(payload, authUser);
-        break;
-      case 'updateDeviceStatus':
-        result = handleUpdateDeviceStatus_(payload, authUser);
-        break;
-      case 'swapDevice':
-        result = handleSwapDevice_(payload, authUser);
-        break;
-      case 'recordInspection':
-        result = handleRecordInspection_(payload, authUser);
-        break;
-      case 'createIssue':
-        result = handleCreateIssue_(payload, authUser);
-        break;
-      case 'updateIssue':
-        result = handleUpdateIssue_(payload, authUser);
-        break;
-      case 'upsertDeviceModel':
-        requireAdmin_(authUser);
-        result = handleUpsertDeviceModel_(payload, authUser);
-        break;
-      case 'deleteDeviceModel':
-        requireAdmin_(authUser);
-        result = handleDeleteDeviceModel_(payload, authUser);
-        break;
-      case 'upsertCharger':
-        requireAdmin_(authUser);
-        result = handleUpsertCharger_(payload, authUser);
-        break;
-      case 'deleteCharger':
-        requireAdmin_(authUser);
-        result = handleDeleteCharger_(payload, authUser);
-        break;
-      case 'upsertUser':
-        requireAdmin_(authUser);
-        result = handleUpsertUser_(payload, authUser);
-        break;
-      case 'toggleUserStatus':
-        requireAdmin_(authUser);
-        result = handleToggleUserStatus_(payload, authUser);
-        break;
-      case 'resetUserPin':
-        requireAdmin_(authUser);
-        result = handleResetUserPin_(payload, authUser);
-        break;
-      case 'deleteUser':
-        requireAdmin_(authUser);
-        result = handleDeleteUser_(payload, authUser);
-        break;
-      case 'applyCsvDiff':
-        requireAdmin_(authUser);
-        result = handleApplyCsvDiff_(payload, authUser);
-        break;
-      case 'rolloverAcademicYear':
-        requireAdmin_(authUser);
-        result = handleRolloverAcademicYear_(authUser);
-        break;
-      case 'manualBackup':
-        requireAdmin_(authUser);
-        result = performSpreadsheetBackup_(authUser.name, authUser.role, true);
-        break;
-      case 'updateConfig':
-        requireAdmin_(authUser);
-        result = handleUpdateConfig_(payload, authUser);
-        break;
-      case 'updateDistributionPolicy':
-        requireAdmin_(authUser);
-        result = handleUpdateDistributionPolicy_(payload, authUser);
-        break;
-      default:
-        return jsonResponse_({ ok: false, error: '알 수 없는 POST action입니다: ' + action });
-    }
-
-    const newVersion = bumpDataVersion_();
+  // 쓰기 락 해제 후 읽기 전용 스냅샷 생성하여 락 점유 시간 최소화
+  try {
     return jsonResponse_({
       ok: true,
       dataVersion: newVersion,
       result: result,
       data: buildBootstrapPayload_(),
     });
-  } catch (err) {
-    return jsonResponse_({ ok: false, error: String(err && err.message ? err.message : err) });
-  } finally {
-    lock.releaseLock();
+  } catch (readErr) {
+    return jsonResponse_({
+      ok: true,
+      dataVersion: newVersion,
+      result: result,
+    });
   }
 }
 
@@ -966,41 +1000,78 @@ function handleDeleteUser_(payload, authUser) {
 }
 
 function handleApplyCsvDiff_(payload, authUser) {
-  const added = payload.added || [];
-  const modified = payload.modified || [];
+  const added = Array.isArray(payload.added) ? payload.added : [];
+  const modified = Array.isArray(payload.modified) ? payload.modified : [];
+  if (added.length === 0 && modified.length === 0) {
+    return { added: 0, modified: 0 };
+  }
+
   const sheet = getSheet_('Devices');
-  const rows = sheet.getDataRange().getValues();
+  const lastRow = sheet.getLastRow();
+  let rows = lastRow > 0 ? sheet.getDataRange().getValues() : [];
+
+  if (rows.length === 0) {
+    const defaultHeaders = SHEET_SCHEMAS.Devices;
+    sheet.getRange(1, 1, 1, defaultHeaders.length).setValues([defaultHeaders]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, defaultHeaders.length).setFontWeight('bold');
+    rows = [defaultHeaders];
+  }
+
   const headers = rows[0];
+  const colCount = headers.length;
   const idx = buildHeaderIndex_(headers);
 
   const rowIndexMap = {};
   for (let r = 1; r < rows.length; r++) {
-    rowIndexMap[String(rows[r][idx.deviceId])] = r;
+    const key = String(rows[r][idx.deviceId] || '').trim();
+    if (key) rowIndexMap[key] = r;
   }
 
+  let appliedModified = 0;
   modified.forEach(function (d) {
-    const r = rowIndexMap[String(d.deviceId)];
+    const key = String(d.deviceId || '').trim();
+    const r = rowIndexMap[key];
     if (r !== undefined) {
-      rows[r] = deviceToRow_(d);
+      rows[r] = deviceToAlignedRow_(d, colCount, idx, rows[r]);
+      appliedModified++;
     }
   });
 
-  if (rows.length > 1) {
-    sheet.getRange(1, 1, rows.length, headers.length).setValues(rows);
-  }
+  const addRows = [];
+  added.forEach(function (d) {
+    const key = String(d.deviceId || '').trim();
+    if (!key) return;
+    const existingRow = rowIndexMap[key];
+    if (existingRow !== undefined) {
+      rows[existingRow] = deviceToAlignedRow_(d, colCount, idx, rows[existingRow]);
+      appliedModified++;
+      return;
+    }
+    const newRow = deviceToAlignedRow_(d, colCount, idx, null);
+    rowIndexMap[key] = rows.length + addRows.length;
+    addRows.push(newRow);
+  });
 
-  if (added.length > 0) {
-    const addRows = added.map(deviceToRow_);
-    sheet.getRange(sheet.getLastRow() + 1, 1, addRows.length, headers.length).setValues(addRows);
+  // 행별 appendRow 대신 단 1회의 setValues() 일괄 쓰기(batch write)로 실행 시간 단축
+  if (appliedModified > 0) {
+    const existingDataRows = rows.slice(1);
+    const mergedDataRows = addRows.length > 0 ? existingDataRows.concat(addRows) : existingDataRows;
+    if (mergedDataRows.length > 0) {
+      sheet.getRange(2, 1, mergedDataRows.length, colCount).setValues(mergedDataRows);
+    }
+  } else if (addRows.length > 0) {
+    const startRow = Math.max(rows.length, 1) + 1;
+    sheet.getRange(startRow, 1, addRows.length, colCount).setValues(addRows);
   }
 
   appendAuditLog_(
     authUser.name,
     authUser.role,
     'CSV Diff 일괄 반영',
-    '신규 ' + added.length + '건, 변경 ' + modified.length + '건 반영'
+    '신규 ' + addRows.length + '건, 변경 ' + appliedModified + '건 반영'
   );
-  return { added: added.length, modified: modified.length };
+  return { added: addRows.length, modified: appliedModified };
 }
 
 function handleRolloverAcademicYear_(authUser) {
@@ -1510,6 +1581,36 @@ function ensureSheetColumn_(sheet, colName) {
   }
   const rows = sheet.getDataRange().getValues();
   return { rows: rows, idx: buildHeaderIndex_(rows[0]) };
+}
+
+function deviceToAlignedRow_(d, colCount, idx, baseRow) {
+  const row = baseRow ? baseRow.slice(0, colCount) : new Array(colCount).fill('');
+  while (row.length < colCount) row.push('');
+
+  if (idx.deviceId !== undefined) row[idx.deviceId] = d.deviceId || '';
+  if (idx.serial !== undefined) row[idx.serial] = d.serial || '';
+  if (idx.modelId !== undefined) row[idx.modelId] = d.modelId || '';
+  if (idx.purchaseYear !== undefined) row[idx.purchaseYear] = d.purchaseYear != null ? d.purchaseYear : '';
+  if (idx.deviceType !== undefined) row[idx.deviceType] = d.deviceType || '';
+  if (idx.brand !== undefined) row[idx.brand] = d.brand || '';
+  if (idx.manufacturer !== undefined) row[idx.manufacturer] = d.manufacturer || '';
+  if (idx.modelName !== undefined) row[idx.modelName] = d.modelName || '';
+  if (idx.location !== undefined) row[idx.location] = d.location || '교실';
+  if (idx.grade !== undefined) row[idx.grade] = d.grade != null ? d.grade : '';
+  if (idx.classNum !== undefined) row[idx.classNum] = d.classNum != null ? d.classNum : '';
+  if (idx.studentNo !== undefined) row[idx.studentNo] = d.studentNo != null ? d.studentNo : '';
+  if (idx.studentId !== undefined) row[idx.studentId] = d.studentId || '';
+  if (idx.studentName !== undefined) row[idx.studentName] = d.studentName || '';
+  if (idx.enrollmentStatus !== undefined) row[idx.enrollmentStatus] = d.enrollmentStatus || '';
+  if (idx.ip !== undefined) row[idx.ip] = d.ip || '';
+  if (idx.status !== undefined) row[idx.status] = d.status || '정상';
+  if (idx.components !== undefined) {
+    row[idx.components] = JSON.stringify(
+      d.components || { pen: true, case: true, charger: true, handedOut: true }
+    );
+  }
+  if (idx.note !== undefined) row[idx.note] = d.note || '';
+  return row;
 }
 
 function deviceToRow_(d) {

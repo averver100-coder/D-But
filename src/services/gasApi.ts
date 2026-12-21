@@ -166,17 +166,21 @@ function bumpMockVersion(): string {
 }
 
 /**
- * 20초 타임아웃 + 1회 자동 재시도 fetch 래퍼
+ * 타임아웃 + (읽기 요청 기본 1회) 자동 재시도 fetch 래퍼
+ * - 쓰기(POST) 요청은 maxRetries=0으로 호출해 진행 중인 GAS ScriptLock과 중복 충돌 방지
  */
 async function fetchWithTimeoutAndRetry<T>(
   url: string,
-  options?: RequestInit
+  options?: RequestInit,
+  config?: { timeoutMs?: number; maxRetries?: number }
 ): Promise<T> {
+  const timeoutMs = config?.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxRetries = config?.maxRetries ?? MAX_RETRIES;
   let lastError: unknown;
 
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -205,12 +209,15 @@ async function fetchWithTimeoutAndRetry<T>(
         throw err;
       }
       const isAbort = err instanceof DOMException && err.name === 'AbortError';
-      if (attempt < MAX_RETRIES) {
+      if (attempt < maxRetries) {
         await new Promise((r) => window.setTimeout(r, 400));
         continue;
       }
       if (isAbort) {
-        throw new Error('서버 응답 시간이 20초를 초과했습니다. 네트워크 상태를 확인해 주세요.');
+        const timeoutSec = Math.round(timeoutMs / 1000);
+        throw new Error(
+          `서버 응답 시간이 ${timeoutSec}초를 초과했습니다. 네트워크 상태를 확인해 주세요.`
+        );
       }
     }
   }
@@ -306,7 +313,8 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
 }
 
 async function postGas<TResult = Record<string, unknown>>(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  config?: { timeoutMs?: number }
 ): Promise<{ ok: boolean; dataVersion?: string; data?: AppDataSnapshot; result?: TResult; error?: string }> {
   const res = await fetchWithTimeoutAndRetry<{
     ok: boolean;
@@ -314,11 +322,18 @@ async function postGas<TResult = Record<string, unknown>>(
     data?: AppDataSnapshot;
     result?: TResult;
     error?: string;
-  }>(GAS_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(body),
-  });
+  }>(
+    GAS_API_URL,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(body),
+    },
+    {
+      timeoutMs: config?.timeoutMs ?? 30_000,
+      maxRetries: 0, // 쓰기 요청 중복 재시도로 인한 LockService 충돌 방지
+    }
+  );
 
   if (!res.ok) {
     const errMsg = res.error || '요청 처리 중 오류가 발생했습니다.';
@@ -1395,12 +1410,15 @@ export const gasApi = {
       return this.fetchBootstrap(true);
     }
 
-    const res = await postGas({
-      action: 'applyCsvDiff',
-      actor: session.name,
-      role: session.role,
-      ...params,
-    });
+    const res = await postGas(
+      {
+        action: 'applyCsvDiff',
+        actor: session.name,
+        role: session.role,
+        ...params,
+      },
+      { timeoutMs: 60_000 }
+    );
     return res.data ?? this.fetchBootstrap(true);
   },
 
