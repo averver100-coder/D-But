@@ -19,7 +19,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { DeviceRecord, EnrollmentStatus, IpAnomaly, UserRole } from '../types';
+import { DeviceRecord, IpAnomaly, UserRole } from '../types';
 import { downloadDevicesCsv } from '../utils/csvDiff';
 import {
   compareByStudentIdName,
@@ -71,7 +71,7 @@ export function DevicesView({
   const [filter, setFilter] = useState<DeviceFilterMode>(initialFilter);
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
-  const [enrollFilter, setEnrollFilter] = useState<'ALL' | EnrollmentStatus>('ALL');
+  const [enrollFilter, setEnrollFilter] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'list' | 'grouped'>('list');
   const [query, setQuery] = useState(initialQuery);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -110,8 +110,21 @@ export function DevicesView({
 
   const availableTypes = useMemo(() => {
     return Array.from(
-      new Set(devices.map((d) => d.deviceType).filter(Boolean))
+      new Set(devices.map((d) => d.deviceType || d.modelName || '').filter(Boolean))
     ).sort();
+  }, [devices]);
+
+  const availableEnrollments = useMemo(() => {
+    const set = new Set<string>();
+    for (const d of devices) {
+      if (d.enrollmentStatus && d.enrollmentStatus.trim()) {
+        set.add(d.enrollmentStatus.trim());
+      }
+    }
+    if (set.size === 0) {
+      return ['재학', '전출', '자퇴'];
+    }
+    return Array.from(set);
   }, [devices]);
 
   const spareCount = useMemo(
@@ -141,7 +154,8 @@ export function DevicesView({
         if (filter === 'spare' && d.location !== '보관') return false;
         if (yearFilter !== 'ALL' && String(d.purchaseYear ?? '') !== yearFilter)
           return false;
-        if (typeFilter !== 'ALL' && d.deviceType !== typeFilter) return false;
+        if (typeFilter !== 'ALL' && (d.deviceType || d.modelName || '') !== typeFilter)
+          return false;
         if (enrollFilter !== 'ALL' && d.enrollmentStatus !== enrollFilter)
           return false;
         if (!q) return true;
@@ -166,6 +180,7 @@ export function DevicesView({
           matchKoreanName(d.studentName, query) ||
           d.enrollmentStatus.toLowerCase().includes(q) ||
           d.ip.toLowerCase().includes(q) ||
+          (d.note || '').toLowerCase().includes(q) ||
           classToken.includes(q) ||
           classNoToken.includes(q)
         );
@@ -510,13 +525,15 @@ export function DevicesView({
           <select
             aria-label="재학여부 필터"
             value={enrollFilter}
-            onChange={(e) => setEnrollFilter(e.target.value as 'ALL' | EnrollmentStatus)}
+            onChange={(e) => setEnrollFilter(e.target.value)}
             className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
           >
             <option value="ALL">재학여부 전체</option>
-            <option value="재학">재학</option>
-            <option value="전출">전출</option>
-            <option value="자퇴">자퇴</option>
+            {availableEnrollments.map((st) => (
+              <option key={st} value={st}>
+                {st}
+              </option>
+            ))}
           </select>
 
           {(yearFilter !== 'ALL' || typeFilter !== 'ALL' || enrollFilter !== 'ALL' || query.trim()) && (
@@ -602,9 +619,16 @@ export function DevicesView({
         const renderRow = (d: DeviceRecord) => {
           const anomalies = anomalyMap.get(d.deviceId);
           const canSwap = d.location === '교실' && spareCount > 0;
+          const enrollUpper = (d.enrollmentStatus || '').trim().toUpperCase();
+          const isEnrolledActive =
+            d.enrollmentStatus === '재학' || enrollUpper === 'O' || enrollUpper === 'Y';
           const inactiveStudent =
-            d.enrollmentStatus === '전출' || d.enrollmentStatus === '자퇴';
+            d.enrollmentStatus === '전출' ||
+            d.enrollmentStatus === '자퇴' ||
+            enrollUpper === 'X' ||
+            enrollUpper === 'N';
           const displaySid = getDisplayStudentId(d) || '-';
+          const displayDeviceModel = d.deviceType || d.modelName || '-';
 
           return (
             <tr
@@ -662,11 +686,13 @@ export function DevicesView({
                 {d.enrollmentStatus ? (
                   <span
                     className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${
-                      d.enrollmentStatus === '재학'
+                      isEnrolledActive
                         ? 'bg-emerald-50 text-emerald-700'
                         : d.enrollmentStatus === '전출'
                         ? 'bg-amber-100 text-amber-900'
-                        : 'bg-red-100 text-red-700'
+                        : inactiveStudent
+                        ? 'bg-red-100 text-red-700'
+                        : 'bg-slate-100 text-slate-700'
                     }`}
                   >
                     {d.enrollmentStatus}
@@ -678,7 +704,7 @@ export function DevicesView({
 
               {/* 7. 기기종류 */}
               <td className="px-3.5 py-3 text-left align-middle text-xs font-medium text-slate-800 whitespace-nowrap">
-                {d.deviceType || '-'}
+                {displayDeviceModel}
               </td>
 
               {/* 8. 비고 */}

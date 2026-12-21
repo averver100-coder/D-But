@@ -27,6 +27,9 @@ interface IpEditModalProps {
     manufacturer?: string;
     modelName?: string;
     location?: DeviceLocation;
+    studentId?: string;
+    studentName?: string;
+    enrollmentStatus?: string;
     note: string;
   }) => Promise<void>;
   onCreate?: (params: {
@@ -44,6 +47,7 @@ interface IpEditModalProps {
     studentNo?: number | null;
     studentId?: string;
     studentName?: string;
+    enrollmentStatus?: string;
     ip: string;
     components?: DeviceComponents;
     note: string;
@@ -82,6 +86,7 @@ export function IpEditModal({
   const [studentNo, setStudentNo] = useState('');
   const [studentId, setStudentId] = useState('');
   const [studentName, setStudentName] = useState('');
+  const [enrollmentStatus, setEnrollmentStatus] = useState('재학');
 
   const [selectedModelId, setSelectedModelId] = useState('');
   const [deviceType, setDeviceType] = useState('태블릿');
@@ -99,6 +104,9 @@ export function IpEditModal({
       setDeviceId(device.deviceId);
       setSerial(device.serial || '');
       setLocation(device.location);
+      setStudentId(device.studentId || '');
+      setStudentName(device.studentName || '');
+      setEnrollmentStatus(device.enrollmentStatus || '');
       setIp(device.ip);
       setNote(device.note);
 
@@ -112,7 +120,7 @@ export function IpEditModal({
         );
 
       setSelectedModelId(matchedModel?.id || device.modelId || '');
-      setDeviceType(matchedModel?.deviceType || device.deviceType || '태블릿');
+      setDeviceType(device.deviceType || matchedModel?.deviceType || device.modelName || '');
       setBrand(matchedModel?.brand || device.brand || '');
       setManufacturer(matchedModel?.manufacturer || device.manufacturer || '');
       setModelName(matchedModel?.modelName || device.modelName || '');
@@ -133,6 +141,7 @@ export function IpEditModal({
       setStudentNo('');
       setStudentId('');
       setStudentName('');
+      setEnrollmentStatus('O');
       setIp('');
       setNote('');
 
@@ -246,6 +255,7 @@ export function IpEditModal({
           studentNo: location === '교실' ? sNum : null,
           studentId: location === '교실' ? studentId.trim() : '',
           studentName: location === '교실' ? studentName.trim() : '',
+          enrollmentStatus: location === '교실' ? enrollmentStatus.trim() : '',
           ip: ip.trim(),
           components: selectedModel
             ? deriveComponentsFromModel(selectedModel, location === '교실')
@@ -268,6 +278,9 @@ export function IpEditModal({
         manufacturer: manufacturer.trim(),
         modelName: modelName.trim(),
         location,
+        studentId: studentId.trim(),
+        studentName: studentName.trim(),
+        enrollmentStatus: enrollmentStatus.trim(),
         note: note.trim(),
       });
       onClose();
@@ -379,7 +392,7 @@ export function IpEditModal({
             </div>
           </div>
 
-          {/* Identifiers (Create Mode vs Edit Mode) */}
+          {/* Identifiers & Device Type */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-xs font-medium text-slate-700">관리번호</label>
@@ -389,7 +402,7 @@ export function IpEditModal({
                 disabled={!isCreateMode}
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
-                placeholder="예: DB-101-05"
+                placeholder="예: B107010916_0001"
                 className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:border-blue-600 focus:outline-none"
               />
             </div>
@@ -402,11 +415,58 @@ export function IpEditModal({
                 type="text"
                 value={serial}
                 onChange={(e) => setSerial(e.target.value)}
-                placeholder="예: SMG-2026-10105"
+                placeholder="예: R5KYC01XHMB"
                 className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
               />
             </div>
           </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700">기기종류 (모델)</label>
+            <input
+              type="text"
+              value={deviceType}
+              onChange={(e) => setDeviceType(e.target.value)}
+              placeholder="예: Galaxy Tab S10 FE"
+              className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          {/* Edit Mode: Student Assignment Fields */}
+          {!isCreateMode && (
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">학번</label>
+                <input
+                  type="text"
+                  value={studentId}
+                  onChange={(e) => setStudentId(e.target.value)}
+                  placeholder="예: 10101"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">이름</label>
+                <input
+                  type="text"
+                  value={studentName}
+                  onChange={(e) => setStudentName(e.target.value)}
+                  placeholder="예: 구주안"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">재학여부</label>
+                <input
+                  type="text"
+                  value={enrollmentStatus}
+                  onChange={(e) => setEnrollmentStatus(e.target.value)}
+                  placeholder="O / 재학"
+                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
 
           {/* Create Mode: Location & Student Assignment */}
           {isCreateMode && (

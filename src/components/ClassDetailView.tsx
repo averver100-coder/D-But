@@ -325,7 +325,8 @@ export function ClassDetailView({
                         {device.enrollmentStatus && (
                           <span
                             className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
-                              device.enrollmentStatus === '재학'
+                              device.enrollmentStatus === '재학' ||
+                              device.enrollmentStatus.trim().toUpperCase() === 'O'
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : 'bg-red-100 text-red-700'
                             }`}

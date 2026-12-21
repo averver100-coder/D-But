@@ -615,9 +615,22 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
       if (payload.location !== undefined && idxMap.location !== undefined) {
         rows[r][idxMap.location] = String(payload.location);
       }
-      if (payload.studentId !== undefined && idxMap.studentId !== undefined) {
-        sheet.getRange(r + 1, idxMap.studentId + 1).setNumberFormat('@');
-        rows[r][idxMap.studentId] = String(payload.studentId).trim();
+      if (payload.studentId !== undefined) {
+        const cleanSid = String(payload.studentId).trim();
+        const parsedSid = parseStudentIdGas_(cleanSid);
+        if (idxMap.studentId !== undefined) {
+          sheet.getRange(r + 1, idxMap.studentId + 1).setNumberFormat('@');
+          rows[r][idxMap.studentId] = cleanSid;
+        }
+        if (idxMap.grade !== undefined && parsedSid.grade !== null) {
+          rows[r][idxMap.grade] = parsedSid.grade;
+        }
+        if (idxMap.classNum !== undefined && parsedSid.classNum !== null) {
+          rows[r][idxMap.classNum] = parsedSid.classNum;
+        }
+        if (idxMap.studentNo !== undefined && parsedSid.studentNo !== null) {
+          rows[r][idxMap.studentNo] = parsedSid.studentNo;
+        }
       }
       if (payload.studentName !== undefined && idxMap.studentName !== undefined) {
         rows[r][idxMap.studentName] = String(payload.studentName).trim();
@@ -1627,11 +1640,11 @@ const DEVICE_HEADER_ALIASES = {
   studentId: ['학번', '학생번호', 'studentid'],
   studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
-  deviceId: ['관리번호', '기기관리번호', 'deviceid'],
-  serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial'],
-  enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus'],
-  deviceType: ['기기종류', '종류', 'devicetype'],
-  note: ['비고', '메모', 'note'],
+  deviceId: ['관리번호', '기기관리번호', 'deviceid', 'assetid'],
+  serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial', 'serialnumber'],
+  enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
+  deviceType: ['기기종류', '종류', 'devicetype', 'devicemodel'],
+  note: ['비고', '메모', 'note', 'notes', 'memo'],
   grade: ['학년', 'grade'],
   classNum: ['반', 'classnum', 'class'],
   studentNo: ['번호', 'studentno'],
@@ -1729,7 +1742,10 @@ function toNullableIntGas_(val) {
 
 /**
  * Devices 시트를 헤더 이름 기반으로 읽어 표준 DeviceRecord 배열로 변환
- * (8컬럼 표준 시트에서는 5자리 학번으로부터 학년·반·번호를 자동 추출)
+ * - 표준 8컬럼 시트에서는 5자리 학번으로부터 학년·반·번호를 자동 추출
+ * - 구버전 19컬럼 appendRow로 3열 밀려 저장된 레거시 행도 안전하게 자동 복구
+ * - 프론트/외부 호환을 위해 8대 표준 필드(studentId, studentName/name, ip, deviceId/assetId,
+ *   serial/serialNumber, enrollmentStatus/isEnrolled, deviceType/deviceModel, note/notes/memo) 일관 반환
  */
 function readDevicesAsObjects_() {
   const sheet = getSheet_('Devices');
@@ -1738,6 +1754,8 @@ function readDevicesAsObjects_() {
 
   const headers = values[0];
   const idx = buildDeviceHeaderIndex_(headers);
+  const validLocations = ['교실', '보관', '수리'];
+  const validStatuses = ['정상', '고장', '분실', '수리중'];
   const result = [];
 
   for (let i = 1; i < values.length; i++) {
@@ -1751,16 +1769,57 @@ function readDevicesAsObjects_() {
 
     const deviceId = String(getCell('deviceId')).trim();
     const rawStudentId = String(getCell('studentId')).trim();
-    const studentName = String(getCell('studentName')).trim();
-    const ip = String(getCell('ip')).trim();
+    let studentName = String(getCell('studentName')).trim();
+    let ip = String(getCell('ip')).trim();
+    let serial = String(getCell('serial')).trim();
+    let deviceType = String(getCell('deviceType')).trim();
+    let modelName = String(getCell('modelName')).trim();
+    let rawLocation = String(getCell('location')).trim();
+    let rawStatus = String(getCell('status')).trim();
+    let rawEnroll = String(getCell('enrollmentStatus')).trim();
+    let note = String(getCell('note')).trim();
+    let rawComp = getCell('components');
+    let effectiveStudentId = rawStudentId;
 
     // 완전 빈 행 건너뛰기
     if (!deviceId && !rawStudentId && !studentName && !ip) continue;
 
-    const parsedSid = parseStudentIdGas_(rawStudentId);
-    const grade = toNullableIntGas_(getCell('grade')) || parsedSid.grade;
-    const classNum = toNullableIntGas_(getCell('classNum')) || parsedSid.classNum;
-    const studentNo = toNullableIntGas_(getCell('studentNo')) || parsedSid.studentNo;
+    // 구버전 19컬럼 appendRow로 3열 밀린 레거시 행 자동 감지 및 복구:
+    // (ip 칸에 5자리 학번이 들어가 있고, note 칸에 정상 IPv4가 들어간 경우)
+    const isLegacyShifted = /^\d{5}$/.test(ip) && isValidIpv4_(note);
+    if (isLegacyShifted) {
+      effectiveStudentId = ip;
+      ip = note;
+      if (rawStatus && validStatuses.indexOf(rawStatus) === -1) {
+        studentName = rawStatus;
+      }
+      if (rawLocation && validLocations.indexOf(rawLocation) === -1 && !deviceType) {
+        deviceType = rawLocation;
+      }
+      const compStr = String(rawComp === null || rawComp === undefined ? '' : rawComp).trim();
+      if (compStr && compStr.charAt(0) !== '{') {
+        rawEnroll = compStr;
+        rawComp = '';
+      }
+      const tailStatus = row.length > 16 ? String(row[16] || '').trim() : '';
+      rawStatus = validStatuses.indexOf(tailStatus) !== -1 ? tailStatus : '정상';
+      rawLocation = '교실';
+      if (row.length > 17 && String(row[17] || '').trim().charAt(0) === '{') {
+        rawComp = row[17];
+      }
+      note = row.length > 18 ? String(row[18] || '').trim() : '';
+    }
+
+    const parsedSid = parseStudentIdGas_(effectiveStudentId);
+    const grade = isLegacyShifted
+      ? parsedSid.grade
+      : toNullableIntGas_(getCell('grade')) || parsedSid.grade;
+    const classNum = isLegacyShifted
+      ? parsedSid.classNum
+      : toNullableIntGas_(getCell('classNum')) || parsedSid.classNum;
+    const studentNo = isLegacyShifted
+      ? parsedSid.studentNo
+      : toNullableIntGas_(getCell('studentNo')) || parsedSid.studentNo;
     const studentId =
       parsedSid.studentId ||
       (grade && classNum && studentNo
@@ -1768,38 +1827,46 @@ function readDevicesAsObjects_() {
         : '');
 
     let parsedComponents = { pen: true, case: true, charger: true, handedOut: true };
-    const rawComp = getCell('components');
     if (rawComp) {
       try {
-        parsedComponents = JSON.parse(String(rawComp));
+        const p = JSON.parse(String(rawComp));
+        if (p && typeof p === 'object') parsedComponents = p;
       } catch (_) {}
     }
 
-    const rawLocation = String(getCell('location')).trim();
-    const rawStatus = String(getCell('status')).trim();
-    const rawEnroll = String(getCell('enrollmentStatus')).trim();
     const rawPurchaseYear = getCell('purchaseYear');
+    const resolvedDeviceType = deviceType || modelName;
+    const resolvedLocation = validLocations.indexOf(rawLocation) !== -1 ? rawLocation : '교실';
+    const resolvedStatus = validStatuses.indexOf(rawStatus) !== -1 ? rawStatus : '정상';
+    const resolvedEnroll = rawEnroll || '';
 
     result.push({
+      studentId: studentId,
+      studentName: studentName,
+      name: studentName,
+      ip: ip,
       deviceId: deviceId,
-      serial: String(getCell('serial')).trim(),
+      assetId: deviceId,
+      serial: serial,
+      serialNumber: serial,
+      enrollmentStatus: resolvedEnroll,
+      isEnrolled: resolvedEnroll,
+      deviceType: resolvedDeviceType,
+      deviceModel: resolvedDeviceType,
+      modelName: modelName || resolvedDeviceType,
+      note: note,
+      notes: note,
+      memo: note,
       modelId: String(getCell('modelId')).trim(),
       purchaseYear: rawPurchaseYear === '' ? null : Number(rawPurchaseYear),
-      deviceType: String(getCell('deviceType')).trim(),
       brand: String(getCell('brand')).trim(),
       manufacturer: String(getCell('manufacturer')).trim(),
-      modelName: String(getCell('modelName')).trim(),
-      location: rawLocation || '교실',
+      location: resolvedLocation,
       grade: grade,
       classNum: classNum,
       studentNo: studentNo,
-      studentId: studentId,
-      studentName: studentName,
-      enrollmentStatus: rawEnroll || (grade ? '재학' : ''),
-      ip: ip,
-      status: rawStatus || '정상',
+      status: resolvedStatus,
       components: parsedComponents,
-      note: String(getCell('note')).trim(),
     });
   }
 
@@ -1828,20 +1895,31 @@ function deviceToAlignedRow_(d, colCount, idx, baseRow) {
   const classNum = d.classNum != null && d.classNum !== '' ? d.classNum : parsedSid.classNum != null ? parsedSid.classNum : '';
   const studentNo = d.studentNo != null && d.studentNo !== '' ? d.studentNo : parsedSid.studentNo != null ? parsedSid.studentNo : '';
 
+  const studentName = String(d.studentName || d.name || '').trim();
+  const deviceId = String(d.deviceId || d.assetId || '').trim();
+  const serial = String(d.serial || d.serialNumber || '').trim();
+  const enrollmentStatus = String(
+    d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled !== undefined ? d.isEnrolled : ''
+  ).trim();
+  const deviceType = String(d.deviceType || d.deviceModel || d.modelName || '').trim();
+  const note = String(
+    d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo !== undefined ? d.memo : ''
+  ).trim();
+
   if (idx.studentId !== undefined) row[idx.studentId] = studentId;
-  if (idx.studentName !== undefined) row[idx.studentName] = String(d.studentName || '').trim();
+  if (idx.studentName !== undefined) row[idx.studentName] = studentName;
   if (idx.ip !== undefined) row[idx.ip] = String(d.ip || '').trim();
-  if (idx.deviceId !== undefined) row[idx.deviceId] = String(d.deviceId || '').trim();
-  if (idx.serial !== undefined) row[idx.serial] = String(d.serial || '').trim();
-  if (idx.enrollmentStatus !== undefined) row[idx.enrollmentStatus] = String(d.enrollmentStatus || '').trim();
-  if (idx.deviceType !== undefined) row[idx.deviceType] = String(d.deviceType || '').trim();
-  if (idx.note !== undefined) row[idx.note] = String(d.note || '').trim();
+  if (idx.deviceId !== undefined) row[idx.deviceId] = deviceId;
+  if (idx.serial !== undefined) row[idx.serial] = serial;
+  if (idx.enrollmentStatus !== undefined) row[idx.enrollmentStatus] = enrollmentStatus;
+  if (idx.deviceType !== undefined) row[idx.deviceType] = deviceType;
+  if (idx.note !== undefined) row[idx.note] = note;
 
   if (idx.modelId !== undefined) row[idx.modelId] = String(d.modelId || '').trim();
   if (idx.purchaseYear !== undefined) row[idx.purchaseYear] = d.purchaseYear != null ? d.purchaseYear : '';
   if (idx.brand !== undefined) row[idx.brand] = String(d.brand || '').trim();
   if (idx.manufacturer !== undefined) row[idx.manufacturer] = String(d.manufacturer || '').trim();
-  if (idx.modelName !== undefined) row[idx.modelName] = String(d.modelName || '').trim();
+  if (idx.modelName !== undefined) row[idx.modelName] = String(d.modelName || deviceType || '').trim();
   if (idx.location !== undefined) row[idx.location] = String(d.location || '교실');
   if (idx.grade !== undefined) row[idx.grade] = grade;
   if (idx.classNum !== undefined) row[idx.classNum] = classNum;
@@ -1858,13 +1936,13 @@ function deviceToAlignedRow_(d, colCount, idx, baseRow) {
 function deviceToRow_(d) {
   return [
     formatStudentIdGas_(d),
-    String(d.studentName || '').trim(),
+    String(d.studentName || d.name || '').trim(),
     String(d.ip || '').trim(),
-    String(d.deviceId || '').trim(),
-    String(d.serial || '').trim(),
-    String(d.enrollmentStatus || '').trim(),
-    String(d.deviceType || '').trim(),
-    String(d.note || '').trim(),
+    String(d.deviceId || d.assetId || '').trim(),
+    String(d.serial || d.serialNumber || '').trim(),
+    String(d.enrollmentStatus !== undefined ? d.enrollmentStatus : d.isEnrolled || '').trim(),
+    String(d.deviceType || d.deviceModel || d.modelName || '').trim(),
+    String(d.note !== undefined ? d.note : d.notes !== undefined ? d.notes : d.memo || '').trim(),
   ];
 }
 

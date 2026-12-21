@@ -70,7 +70,7 @@ export interface DeviceRecord {
   studentNo: number | null;
   studentId: string; // 학번
   studentName: string; // 학생명
-  enrollmentStatus: EnrollmentStatus | ''; // 학적상태 (재학/전출/자퇴)
+  enrollmentStatus: EnrollmentStatus | 'O' | 'X' | string; // 재학여부 (O/X 또는 재학/전출/자퇴)
   ip: string; // 무선 IP주소
   status: DeviceStatus;
   components: DeviceComponents;

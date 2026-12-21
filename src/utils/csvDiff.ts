@@ -33,24 +33,24 @@ function normalizeHeader(h: string): string {
 
 const HEADER_ALIASES = {
   studentId: ['학번', '학생번호', 'studentid'],
-  deviceId: ['관리번호', '기기관리번호', 'deviceid'],
-  serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial'],
+  deviceId: ['관리번호', '기기관리번호', 'deviceid', 'assetid'],
+  serial: ['시리얼번호', '시리얼', 's/n', 'sn', 'serial', 'serialnumber'],
   gradeClass: ['학년반', '학반', '학년/반', 'gradeclass'],
   grade: ['학년', 'grade'],
   classNum: ['반', 'classnum', 'class'],
   studentNo: ['번호', 'studentno'],
   studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
-  enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus'],
-  ip: ['ip', '무선ip', 'ip주소'],
-  deviceType: ['기기종류', '종류', 'devicetype'],
-  purchaseYear: ['도입연도', '연도', 'purchaseyear'],
+  enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
+  ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
+  deviceType: ['기기종류', '종류', 'devicetype', 'devicemodel'],
+  purchaseYear: ['도입연도', '도입년도', '연도', 'purchaseyear'],
   modelId: ['모델id', 'modelid'],
   brand: ['브랜드', 'brand'],
   manufacturer: ['제조사', 'manufacturer'],
   modelName: ['모델명', 'modelname'],
   location: ['위치', '배치위치', 'location'],
   status: ['상태', '기기상태', 'status'],
-  note: ['비고', '메모', 'note'],
+  note: ['비고', '메모', 'note', 'notes', 'memo'],
 } as const;
 
 function parseCsvLine(line: string): string[] {
@@ -258,10 +258,13 @@ export function buildCsvDiff(
       studentName: hasCol('studentName')
         ? getVal('studentName')
         : prev?.studentName || '',
-      enrollmentStatus:
-        rawEnroll === '재학' || rawEnroll === '전출' || rawEnroll === '자퇴'
-          ? rawEnroll
-          : prev?.enrollmentStatus || (grade ? '재학' : ''),
+      enrollmentStatus: rawEnroll
+        ? rawEnroll.toUpperCase() === 'O'
+          ? 'O'
+          : rawEnroll.toUpperCase() === 'X'
+          ? 'X'
+          : rawEnroll
+        : prev?.enrollmentStatus || (grade ? '재학' : ''),
       ip: hasCol('ip') ? getVal('ip') : prev?.ip || '',
       status: VALID_STATUSES.includes(rawStatus)
         ? rawStatus
@@ -349,7 +352,7 @@ function getKstDateString(date = new Date()): string {
 export function buildDevicesCsvContent(devices: DeviceRecord[]): string {
   const sorted = [...devices].sort(compareByStudentIdName);
   const rows = sorted.map((d) => {
-    const studentId = getDisplayStudentId(d) || '-';
+    const studentId = getDisplayStudentId(d);
     return [
       studentId,
       d.studentName || '',
@@ -357,7 +360,7 @@ export function buildDevicesCsvContent(devices: DeviceRecord[]): string {
       d.deviceId || '',
       d.serial || '',
       d.enrollmentStatus || '',
-      d.deviceType || '',
+      d.deviceType || d.modelName || '',
       d.note || '',
     ]
       .map(escapeCsvCell)

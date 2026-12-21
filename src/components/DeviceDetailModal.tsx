@@ -157,7 +157,7 @@ export function DeviceDetailModal({
           <div>
             <dt className="text-slate-500">기기종류</dt>
             <dd className="mt-0.5 font-semibold text-slate-900">
-              {device.deviceType || '-'}
+              {device.deviceType || device.modelName || '-'}
             </dd>
           </div>
           <div>

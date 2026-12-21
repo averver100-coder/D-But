@@ -430,6 +430,7 @@ export default function App() {
     studentNo?: number | null;
     studentId?: string;
     studentName?: string;
+    enrollmentStatus?: string;
     ip: string;
     components?: DeviceComponents;
     note: string;
@@ -456,6 +457,9 @@ export default function App() {
     manufacturer?: string;
     modelName?: string;
     location?: DeviceLocation;
+    studentId?: string;
+    studentName?: string;
+    enrollmentStatus?: string;
     note: string;
   }) => {
     if (!session) return;
