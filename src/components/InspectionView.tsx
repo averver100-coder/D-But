@@ -93,24 +93,82 @@ export function InspectionView({
   const [selectedKey, setSelectedKey] = useState<string>(
     initialClassKey || targetClassSummaries[0]?.key || ''
   );
+  const [gradeFilter, setGradeFilter] = useState<'ALL' | number>('ALL');
   const [chargerStatus, setChargerStatus] = useState<ChargerStatus>('정상');
   const [drafts, setDrafts] = useState<Record<string, InspectionDraft>>({});
   const [qrQuery, setQrQuery] = useState('');
   const [saving, setSaving] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const availableGrades = useMemo(
+    () =>
+      Array.from(new Set(targetClassSummaries.map((c) => c.grade))).sort(
+        (a, b) => a - b
+      ),
+    [targetClassSummaries]
+  );
+
   useEffect(() => {
-    if (initialClassKey && targetClassSummaries.some((c) => c.key === initialClassKey)) {
-      setSelectedKey(initialClassKey);
+    if (gradeFilter !== 'ALL' && !availableGrades.includes(gradeFilter)) {
+      setGradeFilter('ALL');
+    }
+  }, [gradeFilter, availableGrades]);
+
+  useEffect(() => {
+    if (initialClassKey) {
+      const target = targetClassSummaries.find((c) => c.key === initialClassKey);
+      if (target) {
+        setSelectedKey(target.key);
+        setGradeFilter((prev) =>
+          prev === 'ALL' || prev === target.grade ? prev : target.grade
+        );
+      }
     }
   }, [initialClassKey, targetClassSummaries]);
+
+  const visibleClassSummaries = useMemo(
+    () =>
+      gradeFilter === 'ALL'
+        ? targetClassSummaries
+        : targetClassSummaries.filter((c) => c.grade === gradeFilter),
+    [targetClassSummaries, gradeFilter]
+  );
+
+  const groupedVisibleClasses = useMemo(() => {
+    const map = new Map<number, ClassSummary[]>();
+    for (const cls of visibleClassSummaries) {
+      const list = map.get(cls.grade);
+      if (list) {
+        list.push(cls);
+      } else {
+        map.set(cls.grade, [cls]);
+      }
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([grade, items]) => ({ grade, items }));
+  }, [visibleClassSummaries]);
+
+  const handleSelectGradeFilter = (nextGrade: 'ALL' | number) => {
+    setGradeFilter(nextGrade);
+    if (nextGrade !== 'ALL') {
+      const selectedStillVisible = targetClassSummaries.some(
+        (c) => c.key === selectedKey && c.grade === nextGrade
+      );
+      if (!selectedStillVisible) {
+        const firstInGrade = targetClassSummaries.find((c) => c.grade === nextGrade);
+        if (firstInGrade) setSelectedKey(firstInGrade.key);
+      }
+    }
+  };
 
   const currentClass = useMemo(
     () =>
       targetClassSummaries.find((c) => c.key === selectedKey) ??
+      visibleClassSummaries[0] ??
       targetClassSummaries[0] ??
       null,
-    [targetClassSummaries, selectedKey]
+    [targetClassSummaries, visibleClassSummaries, selectedKey]
   );
 
   const classChargers = useMemo(
@@ -293,46 +351,113 @@ export function InspectionView({
 
   return (
     <div className="space-y-5">
-      {/* Touch-friendly Class Selector Strip */}
-      <section aria-label="점검 학급 선택" className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h1 className="text-lg font-bold text-slate-900">튜터 반별 점검</h1>
-          <span className="text-xs text-slate-500">
-            배부 대상 학급만 표시 · 미점검/이상 학급 우선 정렬
-          </span>
-        </div>
+      {/* Compact Grade-Filtered Responsive Class Grid (No Horizontal Scroll) */}
+      <section
+        aria-label="점검 학급 선택"
+        className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 sm:p-4"
+      >
+        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h1 className="text-lg font-bold text-slate-900">튜터 반별 점검</h1>
+            <span className="text-xs text-slate-500">
+              대상 {visibleClassSummaries.length}개 학급
+            </span>
+          </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-1">
-          {targetClassSummaries.map((cls) => {
-            const active = cls.key === currentClass.key;
-            return (
+          {/* Grade Segmented Filter */}
+          <div
+            role="tablist"
+            aria-label="학년 필터"
+            className="inline-flex flex-wrap items-center gap-1 self-start rounded-lg bg-slate-100 p-1 sm:self-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={gradeFilter === 'ALL'}
+              onClick={() => handleSelectGradeFilter('ALL')}
+              className={`h-7 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                gradeFilter === 'ALL'
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              전체
+            </button>
+            {availableGrades.map((g) => (
               <button
-                key={cls.key}
+                key={g}
                 type="button"
-                onClick={() => setSelectedKey(cls.key)}
-                className={`flex min-h-[44px] shrink-0 items-center gap-2 rounded-lg border px-4 text-sm font-semibold transition-colors whitespace-nowrap tabular-nums ${
-                  active
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : cls.hasException
-                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                role="tab"
+                aria-selected={gradeFilter === g}
+                onClick={() => handleSelectGradeFilter(g)}
+                className={`h-7 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  gradeFilter === g
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <span>
-                  {cls.grade}-{cls.classNum}반
-                </span>
-                <span
-                  className={`font-mono text-xs ${
-                    active
-                      ? 'text-slate-300'
-                      : cls.hasException
-                      ? 'text-amber-700'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  {cls.inspectedCount}/{cls.totalCount}
-                </span>
+                {g}학년
               </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2.5">
+          {groupedVisibleClasses.map(({ grade, items }) => {
+            const showGradeHeading = gradeFilter === 'ALL' && groupedVisibleClasses.length > 1;
+            return (
+              <div key={grade} className="space-y-1.5">
+                {showGradeHeading && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold tracking-tight text-slate-500">
+                      {grade}학년
+                    </span>
+                    <div className="h-px flex-1 bg-slate-100" />
+                  </div>
+                )}
+                <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-10">
+                  {items.map((cls) => {
+                    const active = cls.key === currentClass.key;
+                    const fullyInspected =
+                      cls.totalCount > 0 &&
+                      cls.inspectedCount >= cls.totalCount &&
+                      !cls.hasException;
+                    return (
+                      <button
+                        key={cls.key}
+                        type="button"
+                        onClick={() => setSelectedKey(cls.key)}
+                        className={`flex min-h-[44px] w-full flex-col items-center justify-center rounded-lg border px-1.5 py-1.5 text-center transition-colors tabular-nums ${
+                          active
+                            ? 'border-slate-900 bg-slate-900 text-white shadow-2xs'
+                            : cls.hasException
+                            ? 'border-amber-300 bg-amber-50/90 text-amber-950 hover:bg-amber-100'
+                            : fullyInspected
+                            ? 'border-emerald-200 bg-emerald-50/60 text-emerald-900 hover:bg-emerald-50'
+                            : 'border-slate-200 bg-slate-50/50 text-slate-700 hover:border-slate-300 hover:bg-slate-100/70'
+                        }`}
+                      >
+                        <span className="text-xs font-bold leading-tight sm:text-[13px]">
+                          {cls.grade}-{cls.classNum}
+                        </span>
+                        <span
+                          className={`mt-0.5 font-mono text-[11px] leading-tight ${
+                            active
+                              ? 'text-slate-300'
+                              : cls.hasException
+                              ? 'text-amber-700'
+                              : fullyInspected
+                              ? 'text-emerald-700'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {cls.inspectedCount}/{cls.totalCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </div>

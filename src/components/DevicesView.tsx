@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
-  ArrowUp,
   Check,
   Copy,
   Download,
@@ -137,7 +136,6 @@ export function DevicesView({
   const [draftWifiId, setDraftWifiId] = useState(commonWifiId);
   const [draftWifiPw, setDraftWifiPw] = useState(commonWifiPw);
   const [savingWifi, setSavingWifi] = useState(false);
-  const [showScrollTop, setShowScrollTop] = useState(false);
 
   useEffect(() => {
     setDraftWifiId(commonWifiId);
@@ -151,20 +149,6 @@ export function DevicesView({
   useEffect(() => {
     setQuery(initialQuery);
   }, [initialQuery]);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      const scrollTop =
-        window.scrollY ||
-        document.documentElement.scrollTop ||
-        document.body.scrollTop ||
-        0;
-      setShowScrollTop(scrollTop >= 280);
-    };
-    handleScroll();
-    window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
 
   const availableYears = useMemo(() => {
     const years = Array.from(
@@ -331,10 +315,6 @@ export function DevicesView({
     } catch {
       onNotify?.('error', '클립보드 복사에 실패했습니다.');
     }
-  };
-
-  const handleScrollToTop = () => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSaveCommonWifiSubmit = async (e: React.FormEvent) => {
@@ -1003,24 +983,6 @@ export function DevicesView({
           </div>
         );
       })()}
-
-      {/* Floating Scroll-to-Top Button */}
-      <button
-        type="button"
-        onClick={handleScrollToTop}
-        aria-label="맨 위로 이동"
-        aria-hidden={!showScrollTop}
-        tabIndex={showScrollTop ? 0 : -1}
-        title="맨 위로 이동"
-        className={`fixed right-5 bottom-6 z-40 inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition-all duration-200 hover:bg-slate-800 hover:shadow-xl active:scale-95 sm:right-8 sm:bottom-8 ${
-          showScrollTop
-            ? 'translate-y-0 opacity-100'
-            : 'pointer-events-none translate-y-2 opacity-0'
-        }`}
-      >
-        <ArrowUp className="h-4 w-4" />
-        <span>Top</span>
-      </button>
     </div>
   );
 }

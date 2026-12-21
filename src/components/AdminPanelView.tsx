@@ -66,6 +66,10 @@ interface AdminPanelViewProps {
   onDeleteUser: (targetName: string) => Promise<void>;
   onUpsertDeviceModel: (model: DeviceModelRecord) => Promise<void>;
   onDeleteDeviceModel: (modelId: string) => Promise<void>;
+  onBulkAssignDeviceModelsByGrade: (params: {
+    assignments: { grade: number; modelId: string }[];
+    syncComponents?: boolean;
+  }) => Promise<void>;
   onUpsertCharger: (
     charger: ChargerRecord & { originalChargerId?: string }
   ) => Promise<void>;
@@ -133,6 +137,7 @@ export function AdminPanelView({
   onDeleteUser,
   onUpsertDeviceModel,
   onDeleteDeviceModel,
+  onBulkAssignDeviceModelsByGrade,
   onUpsertCharger,
   onDeleteCharger,
   onOpenCsvModal,
@@ -776,6 +781,7 @@ export function AdminPanelView({
           devices={data.devices ?? []}
           onUpsertModel={onUpsertDeviceModel}
           onDeleteModel={onDeleteDeviceModel}
+          onBulkAssignByGrade={onBulkAssignDeviceModelsByGrade}
         />
       )}
 

@@ -45,6 +45,7 @@ import { StudentRosterModal } from './components/StudentRosterModal';
 import { CsvUploadModal } from './components/CsvUploadModal';
 import { AdminPanelView } from './components/AdminPanelView';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { ScrollToTopButton } from './components/ScrollToTopButton';
 import { Toast, ToastMessage } from './components/Toast';
 
 interface NavTabDef {
@@ -659,6 +660,27 @@ export default function App() {
     }
   };
 
+  const handleBulkAssignDeviceModelsByGrade = async (params: {
+    assignments: { grade: number; modelId: string }[];
+    syncComponents?: boolean;
+  }) => {
+    if (!session) return;
+    try {
+      const res = await gasApi.bulkAssignDeviceModelsByGrade(session, params);
+      setData(res.snapshot);
+      showToast(
+        'success',
+        `학년별 기기 모델 일괄 지정 완료: 총 ${res.updatedCount}대에 반영되었습니다.`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '학년별 기기 모델 일괄 지정 실패'
+      );
+      throw err;
+    }
+  };
+
   const handleUpsertCharger = async (
     charger: ChargerRecord & { originalChargerId?: string }
   ) => {
@@ -1109,6 +1131,7 @@ export default function App() {
                   onDeleteUser={handleDeleteUser}
                   onUpsertDeviceModel={handleUpsertDeviceModel}
                   onDeleteDeviceModel={handleDeleteDeviceModel}
+                  onBulkAssignDeviceModelsByGrade={handleBulkAssignDeviceModelsByGrade}
                   onUpsertCharger={handleUpsertCharger}
                   onDeleteCharger={handleDeleteCharger}
                   onOpenCsvModal={() => setCsvModalOpen(true)}
@@ -1190,6 +1213,13 @@ export default function App() {
           existingDevices={data?.devices ?? []}
           onClose={() => setCsvModalOpen(false)}
           onApplyDiff={handleApplyCsvDiff}
+        />
+      )}
+
+      {session && (
+        <ScrollToTopButton
+          threshold={250}
+          contextKey={`${safeActiveTab}-${studentRosterOpen ? 'roster' : 'main'}`}
         />
       )}
 

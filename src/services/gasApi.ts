@@ -2024,6 +2024,113 @@ export const gasApi = {
   },
 
   /**
+   * 관리자: 학년별 기기 모델 일괄 지정 (선택 학년 기기의 modelId·기기종류·도입년도·구성품 일괄 반영)
+   */
+  async bulkAssignDeviceModelsByGrade(
+    session: AuthSession,
+    params: {
+      assignments: { grade: number; modelId: string }[];
+      syncComponents?: boolean;
+    }
+  ): Promise<{
+    snapshot: AppDataSnapshot;
+    updatedCount: number;
+    perGrade: Record<string, number>;
+  }> {
+    const cleanAssignments = params.assignments.filter(
+      (a) => Number.isFinite(a.grade) && a.grade > 0 && a.modelId.trim() !== ''
+    );
+    if (cleanAssignments.length === 0) {
+      throw new Error('일괄 지정할 학년과 기기 모델을 1개 이상 선택해 주세요.');
+    }
+
+    if (!GAS_API_URL) {
+      const syncComponents = params.syncComponents !== false;
+      const modelById = new Map(mockDb.deviceModels.map((m) => [m.id, m]));
+      const assignMap = new Map<number, DeviceModelRecord>();
+      for (const a of cleanAssignments) {
+        const model = modelById.get(a.modelId.trim());
+        if (!model) {
+          throw new Error(`등록되지 않은 기기 모델입니다: ${a.modelId}`);
+        }
+        assignMap.set(a.grade, model);
+      }
+
+      let updatedCount = 0;
+      const perGrade: Record<string, number> = {};
+
+      for (const d of mockDb.devices) {
+        const parsedSid = parseStudentId(d.studentId || '');
+        const rowGrade = d.grade ?? parsedSid.grade;
+        if (!rowGrade) continue;
+        const model = assignMap.get(rowGrade);
+        if (!model) continue;
+
+        const resolvedLabel = (model.modelName || model.deviceType || '').trim();
+        d.modelId = model.id;
+        d.deviceType = resolvedLabel;
+        d.deviceModel = resolvedLabel;
+        d.model = resolvedLabel;
+        d.purchaseYear = model.purchaseYear ?? null;
+        d.brand = model.brand;
+        d.manufacturer = model.manufacturer;
+        d.modelName = model.modelName || resolvedLabel;
+
+        if (syncComponents) {
+          const joined = model.defaultComponents.join(' ');
+          d.components = {
+            pen: joined.includes('펜'),
+            case: joined.includes('케이스') || joined.includes('파우치'),
+            charger: joined.includes('충전기'),
+            handedOut: d.components?.handedOut ?? d.location === '교실',
+          };
+        }
+
+        updatedCount++;
+        perGrade[String(rowGrade)] = (perGrade[String(rowGrade)] ?? 0) + 1;
+      }
+
+      const summaryParts = Array.from(assignMap.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([g, m]) => {
+          const cnt = perGrade[String(g)] ?? 0;
+          const yr = m.purchaseYear ? `${m.purchaseYear}년형 ` : '';
+          return `${g}학년→${yr}${m.modelName || m.deviceType}(${cnt}대)`;
+        });
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '학년별 기기 모델 일괄 지정',
+        `총 ${updatedCount}대 반영 · ${summaryParts.join(', ')}`
+      );
+      bumpMockVersion();
+      const snapshot = await this.fetchBootstrap(true);
+      return { snapshot, updatedCount, perGrade };
+    }
+
+    const res = await postGas<{
+      updatedCount?: number;
+      perGrade?: Record<string, number>;
+    }>(
+      {
+        action: 'bulkAssignDeviceModelsByGrade',
+        actor: session.name,
+        role: session.role,
+        assignments: cleanAssignments,
+        syncComponents: params.syncComponents !== false,
+      },
+      { timeoutMs: 60_000 }
+    );
+    const snapshot = res.data ?? (await this.fetchBootstrap(true));
+    return {
+      snapshot,
+      updatedCount: res.result?.updatedCount ?? 0,
+      perGrade: res.result?.perGrade ?? {},
+    };
+  },
+
+  /**
    * 관리자: 충전함 등록 또는 수정
    */
   async upsertCharger(

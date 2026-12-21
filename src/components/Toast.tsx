@@ -22,7 +22,7 @@ export function Toast({ toast, onDismiss }: ToastProps) {
       : 'border-red-200 bg-red-600 text-white';
 
   return (
-    <div className="fixed right-4 bottom-20 z-50 sm:right-6 sm:bottom-6">
+    <div className="fixed right-4 bottom-20 z-50 sm:right-6 sm:bottom-20">
       <div
         role="status"
         className={`flex max-w-sm items-center gap-2.5 rounded-lg border px-4 py-3 text-sm font-medium shadow-lg ${containerStyle}`}

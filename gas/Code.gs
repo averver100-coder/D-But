@@ -272,6 +272,10 @@ function doPost(e) {
             requireAdmin_(authUser);
             result = handleDeleteDeviceModel_(payload, authUser);
             break;
+          case 'bulkAssignDeviceModelsByGrade':
+            requireAdmin_(authUser);
+            result = handleBulkAssignDeviceModelsByGrade_(payload, authUser);
+            break;
           case 'upsertCharger':
             requireAdmin_(authUser);
             result = handleUpsertCharger_(payload, authUser);
@@ -1367,6 +1371,157 @@ function handleDeleteDeviceModel_(payload, authUser) {
     }
   }
   throw new Error('기기 모델을 찾을 수 없습니다: ' + modelId);
+}
+
+/**
+ * 학년별 기기 모델 일괄 지정 (단일 setValues() 배치 쓰기 + 1행 헤더 1:1 매칭)
+ * payload.assignments: [{ grade: 1|2|3, modelId: 'MDL-...' }]
+ * payload.syncComponents: boolean (기본 true — 모델 기본 구성품 동기화, handedOut 기존값 유지)
+ */
+function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
+  const rawAssignments = Array.isArray(payload.assignments) ? payload.assignments : [];
+  const syncComponents = payload.syncComponents !== false;
+
+  const modelRows = readSheetAsObjects_('DeviceModels');
+  const modelMap = {};
+  for (let i = 0; i < modelRows.length; i++) {
+    const m = modelRows[i];
+    const id = String(m.id || '').trim();
+    if (!id) continue;
+    let comps = [];
+    try {
+      if (m.defaultComponents) comps = JSON.parse(m.defaultComponents);
+    } catch (_) {
+      comps = String(m.defaultComponents || '')
+        .split(',')
+        .map(function (x) {
+          return x.trim();
+        })
+        .filter(Boolean);
+    }
+    modelMap[id] = {
+      id: id,
+      deviceType: String(m.deviceType || '').trim(),
+      brand: String(m.brand || '').trim(),
+      manufacturer: String(m.manufacturer || '').trim(),
+      modelName: String(m.modelName || '').trim(),
+      purchaseYear: sanitizePurchaseYearGas_(m.purchaseYear),
+      defaultComponents: Array.isArray(comps) ? comps : [],
+    };
+  }
+
+  const assignmentByGrade = {};
+  for (let i = 0; i < rawAssignments.length; i++) {
+    const item = rawAssignments[i] || {};
+    const gradeNum = toNullableIntGas_(item.grade);
+    const modelId = String(item.modelId || '').trim();
+    if (!gradeNum || !modelId) continue;
+    if (!modelMap[modelId]) {
+      throw new Error('등록되지 않은 기기 모델입니다: ' + modelId);
+    }
+    assignmentByGrade[gradeNum] = modelMap[modelId];
+  }
+
+  const targetGrades = Object.keys(assignmentByGrade);
+  if (targetGrades.length === 0) {
+    throw new Error('일괄 지정할 학년과 기기 모델을 1개 이상 선택해 주세요.');
+  }
+
+  const sheet = getSheet_('Devices');
+  const values = sheet.getDataRange().getValues();
+  if (values.length <= 1) {
+    return { updatedCount: 0, perGrade: {} };
+  }
+
+  const headers = values[0];
+  const idxMap = buildDeviceHeaderIndex_(headers);
+  const now = new Date().toISOString();
+  const perGrade = {};
+  let updatedCount = 0;
+
+  const updatedRows = values.slice(1).map(function (row) {
+    const padded = padRowToLength_(row, headers.length);
+    const deviceIdVal = idxMap.deviceId !== undefined ? String(padded[idxMap.deviceId] || '').trim() : '';
+    const sidVal = idxMap.studentId !== undefined ? String(padded[idxMap.studentId] || '').trim() : '';
+    const nameVal = idxMap.studentName !== undefined ? String(padded[idxMap.studentName] || '').trim() : '';
+    const ipVal = idxMap.ip !== undefined ? String(padded[idxMap.ip] || '').trim() : '';
+    if (!deviceIdVal && !sidVal && !nameVal && !ipVal) {
+      return padded;
+    }
+
+    const parsedSid = parseStudentIdGas_(sidVal);
+    const rowGrade =
+      (idxMap.grade !== undefined ? toNullableIntGas_(padded[idxMap.grade]) : null) ||
+      parsedSid.grade;
+
+    if (!rowGrade || !assignmentByGrade[rowGrade]) {
+      return padded;
+    }
+
+    const model = assignmentByGrade[rowGrade];
+    const resolvedModelLabel = String(model.modelName || model.deviceType || '').trim();
+    const patch = {
+      modelId: model.id,
+      deviceType: resolvedModelLabel,
+      purchaseYear: model.purchaseYear,
+      brand: model.brand,
+      manufacturer: model.manufacturer,
+      modelName: model.modelName || resolvedModelLabel,
+      updatedAt: now,
+    };
+
+    if (syncComponents && idxMap.components !== undefined) {
+      let existingHandedOut = true;
+      const locVal = idxMap.location !== undefined ? String(padded[idxMap.location] || '').trim() : '교실';
+      if (locVal && locVal !== '교실') {
+        existingHandedOut = false;
+      }
+      const rawComp = padded[idxMap.components];
+      if (rawComp) {
+        try {
+          const parsedComp = JSON.parse(String(rawComp));
+          if (parsedComp && typeof parsedComp.handedOut === 'boolean') {
+            existingHandedOut = parsedComp.handedOut;
+          }
+        } catch (_) {}
+      }
+      const joined = model.defaultComponents.join(' ');
+      patch.components = JSON.stringify({
+        pen: joined.indexOf('펜') !== -1,
+        case: joined.indexOf('케이스') !== -1 || joined.indexOf('파우치') !== -1,
+        charger: joined.indexOf('충전기') !== -1,
+        handedOut: existingHandedOut,
+      });
+    }
+
+    updatedCount++;
+    perGrade[rowGrade] = (perGrade[rowGrade] || 0) + 1;
+    return applyDevicePatchByHeaders_(headers, padded, patch, now);
+  });
+
+  if (updatedCount > 0) {
+    sheet.getRange(2, 1, updatedRows.length, headers.length).setValues(updatedRows);
+  }
+
+  const summaryParts = targetGrades
+    .sort(function (a, b) {
+      return Number(a) - Number(b);
+    })
+    .map(function (g) {
+      const m = assignmentByGrade[g];
+      const cnt = perGrade[g] || 0;
+      const yearLabel = m.purchaseYear ? m.purchaseYear + '년형 ' : '';
+      return g + '학년→' + yearLabel + (m.modelName || m.deviceType) + '(' + cnt + '대)';
+    });
+
+  appendAuditLog_(
+    authUser.name,
+    authUser.role,
+    '학년별 기기 모델 일괄 지정',
+    '총 ' + updatedCount + '대 반영 · ' + summaryParts.join(', ')
+  );
+
+  return { updatedCount: updatedCount, perGrade: perGrade };
 }
 
 function handleUpsertCharger_(payload, authUser) {

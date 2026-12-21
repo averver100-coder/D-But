@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Laptop, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Wifi, X } from 'lucide-react';
 import {
   DeviceComponents,
   DeviceLocation,
@@ -54,7 +54,10 @@ interface IpEditModalProps {
   }) => Promise<void>;
 }
 
-function deriveComponentsFromModel(model: DeviceModelRecord, handedOut: boolean): DeviceComponents {
+function deriveComponentsFromModel(
+  model: DeviceModelRecord,
+  handedOut: boolean
+): DeviceComponents {
   const joined = model.defaultComponents.join(' ');
   return {
     pen: joined.includes('펜'),
@@ -62,6 +65,29 @@ function deriveComponentsFromModel(model: DeviceModelRecord, handedOut: boolean)
     charger: joined.includes('충전기'),
     handedOut,
   };
+}
+
+function normalizeEnrollmentToOX(raw: string | undefined | null): 'O' | 'X' {
+  const trimmed = String(raw ?? '').trim();
+  const upper = trimmed.toUpperCase();
+  if (
+    upper === 'X' ||
+    upper === 'N' ||
+    upper === 'FALSE' ||
+    trimmed.includes('비재학') ||
+    trimmed.includes('전출') ||
+    trimmed.includes('자퇴') ||
+    trimmed.includes('휴학') ||
+    trimmed.includes('졸업') ||
+    trimmed.includes('미배정')
+  ) {
+    return 'X';
+  }
+  return 'O';
+}
+
+function getModelDisplayLabel(model: DeviceModelRecord): string {
+  return (model.modelName || model.deviceType || '').trim();
 }
 
 export function IpEditModal({
@@ -86,10 +112,10 @@ export function IpEditModal({
   const [studentNo, setStudentNo] = useState('');
   const [studentId, setStudentId] = useState('');
   const [studentName, setStudentName] = useState('');
-  const [enrollmentStatus, setEnrollmentStatus] = useState('재학');
+  const [enrollmentStatus, setEnrollmentStatus] = useState<'O' | 'X'>('O');
 
   const [selectedModelId, setSelectedModelId] = useState('');
-  const [deviceType, setDeviceType] = useState('태블릿');
+  const [deviceType, setDeviceType] = useState('');
   const [brand, setBrand] = useState('');
   const [manufacturer, setManufacturer] = useState('');
   const [modelName, setModelName] = useState('');
@@ -100,37 +126,47 @@ export function IpEditModal({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     if (device) {
       setDeviceId(device.deviceId);
       setSerial(device.serial || '');
       setLocation(device.location);
       setStudentId(device.studentId || '');
       setStudentName(device.studentName || '');
-      setEnrollmentStatus(device.enrollmentStatus || '');
+      setEnrollmentStatus(normalizeEnrollmentToOX(device.enrollmentStatus));
       setIp(device.ip);
       setNote(device.note);
 
-      // Match existing modelId or infer from deviceType + purchaseYear
       const matchedModel =
         deviceModels.find((m) => m.id === device.modelId) ||
         deviceModels.find(
           (m) =>
             m.purchaseYear === device.purchaseYear &&
-            (m.deviceType === device.deviceType || m.modelName === device.modelName)
+            (m.modelName === device.deviceType ||
+              m.modelName === device.modelName ||
+              m.deviceType === device.deviceType)
         );
 
-      setSelectedModelId(matchedModel?.id || device.modelId || '');
-      setDeviceType(
+      const resolvedModelLabel =
         device.deviceModel ||
-          device.deviceType ||
-          device.model ||
-          matchedModel?.deviceType ||
-          device.modelName ||
-          ''
-      );
+        device.deviceType ||
+        device.model ||
+        device.modelName ||
+        (matchedModel ? getModelDisplayLabel(matchedModel) : '');
+
+      setSelectedModelId(matchedModel?.id || device.modelId || '');
+      setDeviceType(resolvedModelLabel);
       setBrand(matchedModel?.brand || device.brand || '');
       setManufacturer(matchedModel?.manufacturer || device.manufacturer || '');
-      setModelName(matchedModel?.modelName || device.modelName || '');
+      setModelName(matchedModel?.modelName || device.modelName || resolvedModelLabel);
       setPurchaseYear(
         matchedModel?.purchaseYear
           ? String(matchedModel.purchaseYear)
@@ -153,15 +189,16 @@ export function IpEditModal({
       setNote('');
 
       if (firstModel) {
+        const label = getModelDisplayLabel(firstModel);
         setSelectedModelId(firstModel.id);
-        setDeviceType(firstModel.deviceType);
+        setDeviceType(label);
         setBrand(firstModel.brand);
         setManufacturer(firstModel.manufacturer);
-        setModelName(firstModel.modelName);
+        setModelName(firstModel.modelName || label);
         setPurchaseYear(firstModel.purchaseYear ? String(firstModel.purchaseYear) : '');
       } else {
         setSelectedModelId('');
-        setDeviceType('태블릿');
+        setDeviceType('');
         setBrand('');
         setManufacturer('');
         setModelName('');
@@ -181,20 +218,61 @@ export function IpEditModal({
     }
   }, [isCreateMode, grade, classNum, studentNo]);
 
+  // Unique model name suggestions from registered DeviceModels master
+  const modelSuggestions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const m of deviceModels) {
+      const value = getModelDisplayLabel(m);
+      if (!value) continue;
+      const yearTag = m.purchaseYear ? `${m.purchaseYear}년형` : '';
+      const meta = [yearTag, m.manufacturer, m.deviceType].filter(Boolean).join(' · ');
+      const existing = seen.get(value);
+      seen.set(value, existing ? `${existing} / ${yearTag || m.id}` : meta);
+    }
+    return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
+  }, [deviceModels]);
+
   const selectedModel = useMemo(
     () => deviceModels.find((m) => m.id === selectedModelId) ?? null,
     [deviceModels, selectedModelId]
   );
 
-  const handleSelectModel = (modelId: string) => {
-    setSelectedModelId(modelId);
-    const model = deviceModels.find((m) => m.id === modelId);
-    if (model) {
-      setDeviceType(model.deviceType);
-      setBrand(model.brand);
-      setManufacturer(model.manufacturer);
-      setModelName(model.modelName);
-      setPurchaseYear(model.purchaseYear ? String(model.purchaseYear) : '');
+  const handleDeviceTypeChange = (nextVal: string) => {
+    setDeviceType(nextVal);
+    const trimmed = nextVal.trim();
+    if (!trimmed) {
+      setModelName('');
+      return;
+    }
+
+    // Keep current modelId if its modelName still matches (preserves year-specific model like 2024 vs 2025)
+    if (
+      selectedModel &&
+      (selectedModel.modelName.trim().toLowerCase() === trimmed.toLowerCase() ||
+        getModelDisplayLabel(selectedModel).toLowerCase() === trimmed.toLowerCase())
+    ) {
+      setModelName(trimmed);
+      return;
+    }
+
+    const candidates = deviceModels.filter(
+      (m) =>
+        m.modelName.trim().toLowerCase() === trimmed.toLowerCase() ||
+        getModelDisplayLabel(m).toLowerCase() === trimmed.toLowerCase()
+    );
+    if (candidates.length > 0) {
+      const currentYearNum = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
+      const matched =
+        (currentYearNum
+          ? candidates.find((m) => m.purchaseYear === currentYearNum)
+          : undefined) ?? candidates[0];
+      setSelectedModelId(matched.id);
+      setBrand(matched.brand);
+      setManufacturer(matched.manufacturer);
+      setModelName(matched.modelName || trimmed);
+      setPurchaseYear(matched.purchaseYear ? String(matched.purchaseYear) : '');
+    } else {
+      setModelName(trimmed);
     }
   };
 
@@ -241,6 +319,7 @@ export function IpEditModal({
     try {
       const parsedYear = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
       const validYear = parsedYear && Number.isInteger(parsedYear) ? parsedYear : null;
+      const cleanDeviceType = deviceType.trim();
 
       if (isCreateMode) {
         if (!onCreate) return;
@@ -252,10 +331,10 @@ export function IpEditModal({
           serial: serial.trim(),
           modelId: selectedModelId,
           purchaseYear: validYear,
-          deviceType: deviceType.trim() || '태블릿',
+          deviceType: cleanDeviceType || '태블릿',
           brand: brand.trim(),
           manufacturer: manufacturer.trim(),
-          modelName: modelName.trim(),
+          modelName: modelName.trim() || cleanDeviceType,
           location,
           grade: location === '교실' ? gNum : null,
           classNum: location === '교실' ? cNum : null,
@@ -280,10 +359,10 @@ export function IpEditModal({
         serial: serial.trim(),
         modelId: selectedModelId,
         purchaseYear: validYear,
-        deviceType: deviceType.trim() || device.deviceType,
+        deviceType: cleanDeviceType || device.deviceType,
         brand: brand.trim(),
         manufacturer: manufacturer.trim(),
-        modelName: modelName.trim(),
+        modelName: modelName.trim() || cleanDeviceType,
         location,
         studentId: studentId.trim(),
         studentName: studentName.trim(),
@@ -298,22 +377,27 @@ export function IpEditModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-3 sm:p-5 backdrop-blur-[1px]"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
+      aria-labelledby="ip-edit-modal-title"
     >
       <div
-        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="max-h-[94vh] w-full max-w-3xl overflow-x-hidden overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">
+        {/* Header */}
+        <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
+          <div className="min-w-0">
+            <h2
+              id="ip-edit-modal-title"
+              className="text-xl font-bold tracking-tight text-slate-900"
+            >
               {isCreateMode ? '개별 기기 신규 등록' : '무선 IP · 기기 정보 수정'}
             </h2>
             {!isCreateMode && device ? (
-              <p className="mt-0.5 font-mono text-xs text-slate-500">
+              <p className="mt-1 truncate font-mono text-sm text-slate-500">
                 {device.deviceId} · {device.serial || '시리얼 미등록'}
                 {' · '}
                 {device.grade && device.classNum
@@ -321,8 +405,8 @@ export function IpEditModal({
                   : device.location}
               </p>
             ) : (
-              <p className="mt-0.5 text-xs text-slate-500">
-                등록된 기기 모델을 선택하면 종류·브랜드·제조사·모델명·도입년도가 자동으로 채워집니다.
+              <p className="mt-1 text-sm text-slate-500">
+                기기종류(모델) 칸에서 등록된 모델 마스터를 선택하거나 직접 입력해 등록할 수 있습니다.
               </p>
             )}
           </div>
@@ -330,79 +414,34 @@ export function IpEditModal({
             type="button"
             onClick={onClose}
             aria-label="닫기"
-            className="flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* School-wide Common Wi-Fi Reference */}
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          <Wifi className="h-3.5 w-3.5 shrink-0 text-blue-700" />
-          <span className="truncate font-mono">
-            공통 Wi-Fi ID: <strong className="text-slate-900">{commonWifiId || '-'}</strong> · PW:{' '}
-            <strong className="text-slate-900">{commonWifiPw || '-'}</strong>
-          </span>
-        </div>
-
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          {/* Device Model Dropdown Linkage */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-              <Laptop className="h-3.5 w-3.5 text-blue-700" />
-              기기 모델(규격) 선택 연동
-            </div>
-
-            <select
-              aria-label="기기 모델 선택"
-              value={selectedModelId}
-              onChange={(e) => handleSelectModel(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-900 focus:border-blue-600 focus:outline-none"
-            >
-              <option value="">-- 기기 모델을 선택하세요 (선택 시 자동 입력) --</option>
-              {deviceModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  [{m.purchaseYear ? `${m.purchaseYear}년형` : '연도미정'}] {m.manufacturer} {m.brand} {m.modelName} ({m.deviceType})
-                </option>
-              ))}
-            </select>
-
-            {/* Auto-filled Readout Summary */}
-            <div className="grid grid-cols-2 gap-2 rounded-lg border border-blue-100 bg-white p-2.5 text-xs sm:grid-cols-3">
-              <div>
-                <div className="text-[11px] text-slate-400">기기 종류</div>
-                <div className="font-semibold text-slate-900">{deviceType || '-'}</div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">브랜드 · 제조사</div>
-                <div className="font-semibold text-slate-900">
-                  {brand || manufacturer ? `${brand || '-'} (${manufacturer || '-'})` : '-'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-400">도입년도</div>
-                <div className="font-mono font-semibold text-slate-900 tabular-nums">
-                  {purchaseYear ? `${purchaseYear}년형` : '-'}
-                </div>
-              </div>
-              <div className="col-span-2 sm:col-span-3 border-t border-slate-100 pt-1.5 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="text-[11px] text-slate-400 mr-1.5">모델명:</span>
-                  <span className="font-semibold text-slate-900">{modelName || '직접 지정'}</span>
-                </div>
-                {selectedModel && selectedModel.defaultComponents.length > 0 && (
-                  <div className="text-[11px] text-slate-500">
-                    기본 구성품: {selectedModel.defaultComponents.join(', ')}
-                  </div>
-                )}
-              </div>
-            </div>
+          {/* 1행 (전체 폭): 공통 Wi-Fi ID · PW 한 줄 컴팩트 배너 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-indigo-200/80 bg-indigo-50/60 px-4 py-2.5 text-sm text-indigo-950">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-900">
+              <Wifi className="h-4 w-4 shrink-0 text-indigo-600" />
+              공통 Wi-Fi
+            </span>
+            <span className="font-mono text-sm text-slate-700">
+              ID: <strong className="font-semibold text-slate-900">{commonWifiId || '-'}</strong>
+            </span>
+            <span aria-hidden="true" className="hidden text-indigo-200 sm:inline">
+              |
+            </span>
+            <span className="font-mono text-sm text-slate-700">
+              PW: <strong className="font-semibold text-slate-900">{commonWifiPw || '-'}</strong>
+            </span>
           </div>
 
-          {/* Identifiers & Device Type */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-slate-700">관리번호</label>
+          {/* 2행 (2열): 관리번호 | 시리얼번호 (S/N) */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="min-w-0">
+              <label className="block text-sm font-semibold text-slate-700">관리번호</label>
               <input
                 type="text"
                 required
@@ -410,12 +449,12 @@ export function IpEditModal({
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
                 placeholder="예: B107010916_0001"
-                className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:border-blue-600 focus:outline-none"
+                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 font-mono text-base text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700">
+            <div className="min-w-0">
+              <label className="block text-sm font-semibold text-slate-700">
                 시리얼번호 (S/N)
               </label>
               <input
@@ -423,115 +462,160 @@ export function IpEditModal({
                 value={serial}
                 onChange={(e) => setSerial(e.target.value)}
                 placeholder="예: R5KYC01XHMB"
-                className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
               />
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700">기기종류 (모델)</label>
-            <input
-              type="text"
-              value={deviceType}
-              onChange={(e) => setDeviceType(e.target.value)}
-              placeholder="예: Galaxy Tab S10 FE"
-              className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-            />
+          {/* 3행 (2열): 기기종류(모델) | 무선 IP 주소 */}
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-sm font-semibold text-slate-700">
+                  기기종류 (모델)
+                </label>
+                {purchaseYear && (
+                  <span className="font-mono text-xs font-medium text-slate-500 tabular-nums">
+                    {purchaseYear}년형
+                  </span>
+                )}
+              </div>
+              <input
+                type="text"
+                list="ip-edit-device-models-list"
+                value={deviceType}
+                onChange={(e) => handleDeviceTypeChange(e.target.value)}
+                placeholder="등록 모델 선택 또는 직접 입력 (예: Galaxy Tab S10 FE)"
+                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+              <datalist id="ip-edit-device-models-list">
+                {modelSuggestions.map((opt) => (
+                  <option key={opt.value} value={opt.value} label={opt.label} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="min-w-0">
+              <label className="block text-sm font-semibold text-slate-700">무선 IP 주소</label>
+              <input
+                type="text"
+                value={ip}
+                onChange={(e) => setIp(e.target.value)}
+                placeholder="예: 10.248.170.61"
+                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
           </div>
 
-          {/* Edit Mode: Student Assignment Fields */}
-          {!isCreateMode && (
-            <div className="grid grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-xs font-medium text-slate-700">학번</label>
+          {/* 4행 (3열): 학번 | 이름 | 재학여부(O/X 드롭다운) */}
+          {!isCreateMode ? (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+              <div className="min-w-0">
+                <label className="block text-sm font-semibold text-slate-700">학번</label>
                 <input
                   type="text"
                   value={studentId}
                   onChange={(e) => setStudentId(e.target.value)}
                   placeholder="예: 10101"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700">이름</label>
+
+              <div className="min-w-0">
+                <label className="block text-sm font-semibold text-slate-700">이름</label>
                 <input
                   type="text"
                   value={studentName}
                   onChange={(e) => setStudentName(e.target.value)}
                   placeholder="예: 구주안"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700">재학여부</label>
-                <input
-                  type="text"
+
+              <div className="min-w-0">
+                <label className="block text-sm font-semibold text-slate-700">재학여부</label>
+                <select
+                  aria-label="재학여부"
                   value={enrollmentStatus}
-                  onChange={(e) => setEnrollmentStatus(e.target.value)}
-                  placeholder="O / 재학"
-                  className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                />
+                  onChange={(e) => setEnrollmentStatus(e.target.value as 'O' | 'X')}
+                  className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                >
+                  <option value="O">O (재학)</option>
+                  <option value="X">X (비재학·전출 등)</option>
+                </select>
               </div>
             </div>
-          )}
-
-          {/* Create Mode: Location & Student Assignment */}
-          {isCreateMode && (
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">배치 위치</label>
+          ) : (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="min-w-0">
+                  <label className="block text-sm font-semibold text-slate-700">배치 위치</label>
                   <select
                     value={location}
                     onChange={(e) => setLocation(e.target.value as DeviceLocation)}
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+                    className="mt-1 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                   >
                     <option value="교실">교실 (학생 배정)</option>
                     <option value="보관">보관 (예비 기기)</option>
                     <option value="수리">수리 (수리 대기)</option>
                   </select>
                 </div>
+
                 {location === '교실' && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700">학생명</label>
-                    <input
-                      type="text"
-                      value={studentName}
-                      onChange={(e) => setStudentName(e.target.value)}
-                      placeholder="예: 김한결"
-                      className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900"
-                    />
-                  </div>
+                  <>
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-700">이름</label>
+                      <input
+                        type="text"
+                        value={studentName}
+                        onChange={(e) => setStudentName(e.target.value)}
+                        placeholder="예: 김한결"
+                        className="mt-1 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-sm font-semibold text-slate-700">재학여부</label>
+                      <select
+                        aria-label="재학여부"
+                        value={enrollmentStatus}
+                        onChange={(e) => setEnrollmentStatus(e.target.value as 'O' | 'X')}
+                        className="mt-1 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="O">O (재학)</option>
+                        <option value="X">X (비재학·전출 등)</option>
+                      </select>
+                    </div>
+                  </>
                 )}
               </div>
 
               {location === '교실' && (
-                <div className="grid grid-cols-4 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-slate-500">학년</label>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="min-w-0">
+                    <label className="block text-sm font-semibold text-slate-700">학년</label>
                     <select
                       value={grade}
                       onChange={(e) => setGrade(e.target.value)}
-                      className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 text-xs"
+                      className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                     >
                       <option value="1">1학년</option>
                       <option value="2">2학년</option>
                       <option value="3">3학년</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500">반</label>
+                  <div className="min-w-0">
+                    <label className="block text-sm font-semibold text-slate-700">반</label>
                     <input
                       type="number"
                       min={1}
                       max={15}
                       value={classNum}
                       onChange={(e) => setClassNum(e.target.value)}
-                      className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs"
+                      className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500">번호</label>
+                  <div className="min-w-0">
+                    <label className="block text-sm font-semibold text-slate-700">번호</label>
                     <input
                       type="number"
                       min={1}
@@ -539,17 +623,17 @@ export function IpEditModal({
                       value={studentNo}
                       onChange={(e) => setStudentNo(e.target.value)}
                       placeholder="5"
-                      className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs"
+                      className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500">학번</label>
+                  <div className="min-w-0">
+                    <label className="block text-sm font-semibold text-slate-700">학번</label>
                     <input
                       type="text"
                       value={studentId}
                       onChange={(e) => setStudentId(e.target.value)}
                       placeholder="10105"
-                      className="mt-0.5 h-9 w-full rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs"
+                      className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -557,51 +641,42 @@ export function IpEditModal({
             </div>
           )}
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700">무선 IP 주소</label>
-            <input
-              type="text"
-              value={ip}
-              onChange={(e) => setIp(e.target.value)}
-              placeholder="예: 10.101.21.15"
-              className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3.5 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">비고</label>
+          {/* 5행 (전체 폭): 비고 */}
+          <div className="min-w-0">
+            <label className="block text-sm font-semibold text-slate-700">비고</label>
             <input
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="변경 사유 또는 메모"
-              className="mt-1 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
           {liveWarnings.length > 0 && (
-            <div className="space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
+            <div className="space-y-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
               {liveWarnings.map((w) => (
-                <div key={w} className="flex items-start gap-1.5 font-medium">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div key={w} className="flex items-start gap-2 font-medium">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{w}</span>
                 </div>
               ))}
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 pt-1">
+          {/* Footer Buttons */}
+          <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="h-10 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="h-11 rounded-lg border border-slate-300 bg-white px-5 text-base font-medium text-slate-700 transition-colors hover:bg-slate-50"
             >
               취소
             </button>
             <button
               type="submit"
               disabled={saving || (isCreateMode && !deviceId.trim())}
-              className="h-10 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              className="h-11 rounded-lg bg-slate-900 px-6 text-base font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
             >
               {saving ? '저장 중...' : isCreateMode ? '개별 기기 등록' : '변경 저장'}
             </button>
