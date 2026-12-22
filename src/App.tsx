@@ -1280,13 +1280,17 @@ export default function App() {
       )}
 
       {session && (
-        <ScrollToTopButton
-          threshold={250}
-          contextKey={`${safeActiveTab}-${studentRosterOpen ? 'roster' : 'main'}`}
-        />
+        <div className="charger-no-print">
+          <ScrollToTopButton
+            threshold={250}
+            contextKey={`${safeActiveTab}-${studentRosterOpen ? 'roster' : 'main'}`}
+          />
+        </div>
       )}
 
-      <Toast toast={toast} onDismiss={() => setToast(null)} />
+      <div className="charger-no-print">
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </div>
     </div>
   );
 }

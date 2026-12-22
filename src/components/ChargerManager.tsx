@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BatteryCharging,
   CheckCircle2,
   Download,
@@ -10,6 +13,7 @@ import {
   Minus,
   Pencil,
   Plus,
+  Printer,
   Search,
   Trash2,
   Upload,
@@ -21,7 +25,9 @@ import {
   ChargerRecord,
 } from '../types';
 import {
+  downloadChargersExcel,
   downloadChargerTemplateExcel,
+  formatKstPrintDateTime,
   parseChargerSpreadsheet,
   parsePurchaseYear,
   ParsedChargerImportResult,
@@ -49,6 +55,27 @@ const CHARGER_STATUS_OPTIONS: ChargerAssetStatus[] = [
 ];
 
 type PlacementMode = 'classroom' | 'custom';
+type ChargerSortKey =
+  | 'chargerId'
+  | 'purchaseYear'
+  | 'manufacturer'
+  | 'location'
+  | 'status';
+type SortDirection = 'asc' | 'desc';
+
+const STATUS_SORT_ORDER: Record<ChargerAssetStatus, number> = {
+  정상: 0,
+  점검필요: 1,
+  일부불량: 2,
+  수리중: 3,
+  미사용: 4,
+};
+
+function compareChargerById(a: ChargerRecord, b: ChargerRecord): number {
+  return (a.chargerId || '').localeCompare(b.chargerId || '', 'ko', {
+    numeric: true,
+  });
+}
 
 function getStatusBadgeStyle(status: ChargerAssetStatus): string {
   switch (status) {
@@ -138,6 +165,10 @@ export function ChargerManager({
   const [yearFilter, setYearFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [gradeFilter, setGradeFilter] = useState<string>('ALL');
+  const [sortState, setSortState] = useState<{
+    key: ChargerSortKey;
+    dir: SortDirection;
+  }>({ key: 'location', dir: 'asc' });
 
   // Create / Edit modeless floating panel state
   const [panelOpen, setPanelOpen] = useState(false);
@@ -183,6 +214,19 @@ export function ChargerManager({
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<ChargerRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Print timestamp state & body class so A4 landscape print layout activates on this tab
+  const [printTimestamp, setPrintTimestamp] = useState(() => formatKstPrintDateTime());
+
+  useEffect(() => {
+    document.body.classList.add('charger-print-mode');
+    const handleBeforePrint = () => setPrintTimestamp(formatKstPrintDateTime());
+    window.addEventListener('beforeprint', handleBeforePrint);
+    return () => {
+      document.body.classList.remove('charger-print-mode');
+      window.removeEventListener('beforeprint', handleBeforePrint);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -348,20 +392,82 @@ export function ChargerManager({
         );
       })
       .sort((a, b) => {
+        const mult = sortState.dir === 'asc' ? 1 : -1;
+
+        if (sortState.key === 'chargerId') {
+          return compareChargerById(a, b) * mult;
+        }
+
+        if (sortState.key === 'purchaseYear') {
+          const ya = a.purchaseYear;
+          const yb = b.purchaseYear;
+          if (ya == null && yb == null) return compareChargerById(a, b);
+          if (ya == null) return 1;
+          if (yb == null) return -1;
+          if (ya !== yb) return (ya - yb) * mult;
+          return compareChargerById(a, b);
+        }
+
+        if (sortState.key === 'manufacturer') {
+          const ma = (a.manufacturer || '').trim();
+          const mb = (b.manufacturer || '').trim();
+          if (!ma && !mb) return compareChargerById(a, b);
+          if (!ma) return 1;
+          if (!mb) return -1;
+          const mDiff = ma.localeCompare(mb, 'ko');
+          if (mDiff !== 0) return mDiff * mult;
+          const modelDiff = (a.modelName || '').localeCompare(
+            b.modelName || '',
+            'ko',
+            { numeric: true }
+          );
+          if (modelDiff !== 0) return modelDiff * mult;
+          return compareChargerById(a, b);
+        }
+
+        if (sortState.key === 'status') {
+          const sa = STATUS_SORT_ORDER[a.status] ?? 99;
+          const sb = STATUS_SORT_ORDER[b.status] ?? 99;
+          if (sa !== sb) return (sa - sb) * mult;
+          return compareChargerById(a, b);
+        }
+
+        // Default: 배치 학급 / 위치 (교실 학년·반 숫자 순 우선 -> 기타 부서·특별실 가나다 순)
         const aClass = isClassroomCharger(a);
         const bClass = isClassroomCharger(b);
-        if (aClass && !bClass) return -1;
-        if (!aClass && bClass) return 1;
-        if (aClass && bClass) {
-          const gcDiff = compareGradeClass(a, b);
-          if (gcDiff !== 0) return gcDiff;
-        } else {
-          const locDiff = (a.location || '').localeCompare(b.location || '', 'ko');
-          if (locDiff !== 0) return locDiff;
-        }
-        return a.chargerId.localeCompare(b.chargerId, 'ko', { numeric: true });
+        let locCmp = 0;
+        if (aClass && !bClass) locCmp = -1;
+        else if (!aClass && bClass) locCmp = 1;
+        else if (aClass && bClass) locCmp = compareGradeClass(a, b);
+        else locCmp = (a.location || '').localeCompare(b.location || '', 'ko');
+        if (locCmp !== 0) return locCmp * mult;
+        return compareChargerById(a, b);
       });
-  }, [chargers, query, yearFilter, statusFilter, gradeFilter]);
+  }, [chargers, query, yearFilter, statusFilter, gradeFilter, sortState]);
+
+  const handleToggleSort = (key: ChargerSortKey) => {
+    setSortState((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: 'asc' }
+    );
+  };
+
+  const renderSortIcon = (key: ChargerSortKey) => {
+    if (sortState.key !== key) {
+      return <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />;
+    }
+    return sortState.dir === 'asc' ? (
+      <ArrowUp className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+    ) : (
+      <ArrowDown className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+    );
+  };
+
+  const getAriaSort = (key: ChargerSortKey): 'ascending' | 'descending' | 'none' => {
+    if (sortState.key !== key) return 'none';
+    return sortState.dir === 'asc' ? 'ascending' : 'descending';
+  };
 
   const openCreateModal = () => {
     const defaultYear = '2026';
@@ -559,45 +665,89 @@ export function ChargerManager({
     }
   };
 
+  const filteredSummary = useMemo(() => {
+    const classroom = filteredChargers.filter((c) => isClassroomCharger(c)).length;
+    return {
+      total: filteredChargers.length,
+      classroom,
+      other: filteredChargers.length - classroom,
+    };
+  }, [filteredChargers]);
+
+  const handleExportExcel = () => {
+    if (filteredChargers.length === 0) return;
+    downloadChargersExcel(filteredChargers);
+  };
+
+  const handlePrintPdf = () => {
+    setPrintTimestamp(formatKstPrintDateTime());
+    window.setTimeout(() => {
+      window.print();
+    }, 50);
+  };
+
   return (
-    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      {/* Header Bar */}
-      <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
-            <BatteryCharging className="h-5 w-5" />
+    <>
+      <div className="charger-no-print overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        {/* Header Bar */}
+        <div className="flex flex-col gap-3 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700">
+              <BatteryCharging className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                연도별 충전함 관리 ({summary.total}대)
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                교실 배치 {summary.classroomCount}대 · 부서·특별실 {summary.customRoomCount}대 · 점검/이상 {summary.warningCount}대 —{' '}
+                <span className="font-mono">Chargers</span> 시트와 실시간 연동됩니다.
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">
-              연도별 충전함 관리 ({summary.total}대)
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-              교실 배치 {summary.classroomCount}대 · 부서·특별실 {summary.customRoomCount}대 · 점검/이상 {summary.warningCount}대 —{' '}
-              <span className="font-mono">Chargers</span> 시트와 실시간 연동됩니다.
-            </p>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={filteredChargers.length === 0}
+              onClick={handleExportExcel}
+              title="현재 검색·필터·정렬된 목록을 충전함.xlsx 양식으로 다운로드"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+              엑셀 내보내기
+            </button>
+
+            <button
+              type="button"
+              disabled={filteredChargers.length === 0}
+              onClick={handlePrintPdf}
+              title="A4 가로 방향으로 인쇄 또는 PDF 저장"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Printer className="h-3.5 w-3.5 text-slate-600" />
+              PDF / 인쇄
+            </button>
+
+            <button
+              type="button"
+              onClick={openImportModal}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5 text-blue-600" />
+              엑셀/CSV 일괄 등록
+            </button>
+
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              충전함 등록
+            </button>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={openImportModal}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-          >
-            <Upload className="h-3.5 w-3.5 text-emerald-600" />
-            엑셀/CSV 일괄 등록
-          </button>
-
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-          >
-            <Plus className="h-4 w-4" />
-            충전함 등록
-          </button>
-        </div>
-      </div>
 
       {/* Filter & Search Toolbar */}
       <div className="grid grid-cols-1 gap-2.5 border-b border-slate-100 bg-slate-50/70 px-5 py-3.5 md:grid-cols-12">
@@ -694,15 +844,90 @@ export function ChargerManager({
           <table className="w-full min-w-[960px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                <th className="px-5 py-3">관리번호</th>
-                <th className="px-4 py-3">도입연도</th>
-                <th className="px-4 py-3">모델명 · 제조사</th>
-                <th className="px-4 py-3">시리얼번호</th>
+                <th
+                  aria-sort={getAriaSort('chargerId')}
+                  className={`px-5 py-3 whitespace-nowrap transition-colors ${
+                    sortState.key === 'chargerId' ? 'bg-blue-50/70 text-blue-700' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('chargerId')}
+                    title="관리번호 순 정렬 (자연어 숫자)"
+                    className="inline-flex cursor-pointer items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                  >
+                    <span>관리번호</span>
+                    {renderSortIcon('chargerId')}
+                  </button>
+                </th>
+                <th
+                  aria-sort={getAriaSort('purchaseYear')}
+                  className={`px-4 py-3 whitespace-nowrap transition-colors ${
+                    sortState.key === 'purchaseYear' ? 'bg-blue-50/70 text-blue-700' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('purchaseYear')}
+                    title="도입연도 순 정렬"
+                    className="inline-flex cursor-pointer items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                  >
+                    <span>도입연도</span>
+                    {renderSortIcon('purchaseYear')}
+                  </button>
+                </th>
+                <th
+                  aria-sort={getAriaSort('manufacturer')}
+                  className={`px-4 py-3 whitespace-nowrap transition-colors ${
+                    sortState.key === 'manufacturer' ? 'bg-blue-50/70 text-blue-700' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('manufacturer')}
+                    title="제조사 가나다 순 정렬 (동일 제조사는 모델명 순)"
+                    className="inline-flex cursor-pointer items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                  >
+                    <span>모델명 · 제조사</span>
+                    {renderSortIcon('manufacturer')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 whitespace-nowrap">시리얼번호</th>
                 <th className="w-[92px] px-5 py-3 text-center whitespace-nowrap">용량</th>
-                <th className="py-3 pr-4 pl-8 whitespace-nowrap">배치 학급 / 위치</th>
-                <th className="px-4 py-3">상태</th>
-                <th className="px-4 py-3">비고</th>
-                <th className="px-5 py-3 text-right">관리</th>
+                <th
+                  aria-sort={getAriaSort('location')}
+                  className={`py-3 pr-4 pl-8 whitespace-nowrap transition-colors ${
+                    sortState.key === 'location' ? 'bg-blue-50/70 text-blue-700' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('location')}
+                    title="배치 학급(학년·반) 우선, 부서·특별실 가나다 순 정렬"
+                    className="inline-flex cursor-pointer items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                  >
+                    <span>배치 학급 / 위치</span>
+                    {renderSortIcon('location')}
+                  </button>
+                </th>
+                <th
+                  aria-sort={getAriaSort('status')}
+                  className={`px-4 py-3 whitespace-nowrap transition-colors ${
+                    sortState.key === 'status' ? 'bg-blue-50/70 text-blue-700' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort('status')}
+                    title="상태 우선순위 순 정렬 (정상 → 점검필요 → 일부불량 → 수리중 → 미사용)"
+                    className="inline-flex cursor-pointer items-center gap-1 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                  >
+                    <span>상태</span>
+                    {renderSortIcon('status')}
+                  </button>
+                </th>
+                <th className="px-4 py-3 whitespace-nowrap">비고</th>
+                <th className="px-5 py-3 text-right whitespace-nowrap">관리</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -1418,6 +1643,96 @@ export function ChargerManager({
           </div>
         </div>
       )}
-    </div>
+      </div>
+
+      {/* Dedicated A4 Landscape Print / PDF Report Sheet */}
+      <section className="charger-print-sheet hidden bg-white text-slate-900">
+        <div className="mb-3 flex items-end justify-between border-b-2 border-slate-900 pb-2">
+          <div>
+            <h1 className="text-lg font-bold tracking-tight text-slate-900">
+              상일미디어고등학교 디벗 충전함 현황
+            </h1>
+            <p className="mt-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+              총 {filteredSummary.total}대 · 교실 {filteredSummary.classroom} · 기타 {filteredSummary.other}
+              {(yearFilter !== 'ALL' || statusFilter !== 'ALL' || gradeFilter !== 'ALL' || query.trim()) && (
+                <span className="ml-2 text-slate-500">
+                  (필터 적용 기준)
+                </span>
+              )}
+            </p>
+          </div>
+          <div className="text-right font-mono text-[10px] text-slate-600 tabular-nums">
+            출력일시: {printTimestamp}
+          </div>
+        </div>
+
+        <table className="w-full border-collapse text-[11px]">
+          <thead>
+            <tr className="bg-slate-100 text-slate-800">
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                관리번호
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-center font-bold whitespace-nowrap">
+                도입연도
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                모델명
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                시리얼번호
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                제조사
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-center font-bold whitespace-nowrap">
+                용량
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold whitespace-nowrap">
+                배치 학급 / 위치
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-center font-bold whitespace-nowrap">
+                상태
+              </th>
+              <th className="border border-slate-400 px-2 py-1.5 text-left font-bold">
+                비고
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredChargers.map((c) => (
+              <tr key={`print-${c.chargerId}`}>
+                <td className="border border-slate-400 px-2 py-1 font-mono font-semibold whitespace-nowrap">
+                  {c.chargerId}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 text-center font-mono tabular-nums whitespace-nowrap">
+                  {c.purchaseYear ? `${c.purchaseYear}년형` : '-'}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 whitespace-nowrap">
+                  {c.modelName || '-'}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 font-mono whitespace-nowrap">
+                  {c.serial || '-'}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 whitespace-nowrap">
+                  {c.manufacturer || '-'}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 text-center font-mono tabular-nums whitespace-nowrap">
+                  {c.capacity}대
+                </td>
+                <td className="border border-slate-400 px-2 py-1 font-semibold whitespace-nowrap">
+                  {formatChargerLocationLabel(c)}
+                </td>
+                <td className="border border-slate-400 px-2 py-1 text-center whitespace-nowrap">
+                  {c.status}
+                </td>
+                <td className="border border-slate-400 px-2 py-1">
+                  {c.note || ''}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+    </>
   );
 }

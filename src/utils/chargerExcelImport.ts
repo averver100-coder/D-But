@@ -489,3 +489,109 @@ export function downloadChargerTemplateExcel(): string {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   return filename;
 }
+
+function getKstCompactDate(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year')?.value ?? '';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '';
+  return `${year}${month}${day}`;
+}
+
+export function formatKstPrintDateTime(date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return `${get('year')}-${get('month')}-${get('day')} ${hour}:${get('minute')} (KST)`;
+}
+
+export function downloadChargersExcel(chargers: ChargerRecord[]): string {
+  const headers = [
+    '관리번호',
+    '연도',
+    '모델명',
+    '시리얼번호',
+    '제조사',
+    '수납 가능 대수',
+    '학년/반',
+    '상태',
+    '비고',
+  ];
+
+  const rows = chargers.map((c) => {
+    const isClassroom =
+      c.location === '교실' && c.grade != null && c.classNum != null;
+    const placement = isClassroom
+      ? `${c.grade}학년 ${c.classNum}반`
+      : String(c.location || '');
+    return [
+      String(c.chargerId || ''),
+      c.purchaseYear ? `${c.purchaseYear}년도` : '',
+      String(c.modelName || ''),
+      String(c.serial || ''),
+      String(c.manufacturer || ''),
+      c.capacity ? String(c.capacity) : '',
+      placement,
+      String(c.status || '정상'),
+      String(c.note || ''),
+    ];
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = ws[addr];
+      if (cell) {
+        cell.t = 's';
+        cell.v = cell.v == null ? '' : String(cell.v);
+        cell.z = '@';
+      } else {
+        ws[addr] = { t: 's', v: '', z: '@' };
+      }
+    }
+  }
+  ws['!cols'] = [
+    { wch: 15 }, // 관리번호
+    { wch: 12 }, // 연도
+    { wch: 18 }, // 모델명
+    { wch: 14 }, // 시리얼번호
+    { wch: 14 }, // 제조사
+    { wch: 14 }, // 수납 가능 대수
+    { wch: 16 }, // 학년/반
+    { wch: 11 }, // 상태
+    { wch: 24 }, // 비고
+  ];
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '연도별 디벗 보관함');
+  const filename = `디벗On_충전함현황_${getKstCompactDate()}.xlsx`;
+  const buffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}

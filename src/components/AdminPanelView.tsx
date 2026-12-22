@@ -583,7 +583,7 @@ export function AdminPanelView({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="charger-no-print flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-lg font-bold text-slate-900 whitespace-nowrap">
             최고관리자 설정
@@ -627,10 +627,12 @@ export function AdminPanelView({
       </div>
 
       {/* Top PIN Reset Requests Alert Card (visible immediately when viewing other tabs) */}
-      {subTab !== 'accounts' && renderResetRequestsCard(true)}
+      {subTab !== 'accounts' && (
+        <div className="charger-no-print">{renderResetRequestsCard(true)}</div>
+      )}
 
       {/* Top 4 Slim Summary Cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="charger-no-print grid grid-cols-2 gap-3 lg:grid-cols-4">
         <button
           type="button"
           onClick={() => setSubTab('accounts')}
@@ -734,7 +736,7 @@ export function AdminPanelView({
       {/* Pill-style Sub-navigation */}
       <nav
         aria-label="최고관리자 세부 설정 메뉴"
-        className="flex flex-wrap items-center gap-2"
+        className="charger-no-print flex flex-wrap items-center gap-2"
       >
         {(
           [
