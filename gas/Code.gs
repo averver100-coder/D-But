@@ -30,6 +30,7 @@ const SHEET_SCHEMAS = {
     'chargerType',
     'manufacturer',
     'modelName',
+    'serial',
     'capacity',
     'location',
     'grade',
@@ -279,6 +280,10 @@ function doPost(e) {
           case 'upsertCharger':
             requireAdmin_(authUser);
             result = handleUpsertCharger_(payload, authUser);
+            break;
+          case 'bulkUpsertChargers':
+            requireAdmin_(authUser);
+            result = handleBulkUpsertChargers_(payload, authUser);
             break;
           case 'deleteCharger':
             requireAdmin_(authUser);
@@ -1527,6 +1532,47 @@ function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
   return { updatedCount: updatedCount, perGrade: perGrade };
 }
 
+function ensureChargerHeaders_(sheet) {
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h || '').trim();
+  });
+  const required = ['serial'];
+  let added = false;
+  for (let i = 0; i < required.length; i++) {
+    if (headers.indexOf(required[i]) === -1) {
+      headers.push(required[i]);
+      added = true;
+    }
+  }
+  if (added) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
+  return headers;
+}
+
+function writeChargerFieldsByHeader_(rowArr, idx, charger, fallbackId) {
+  const chargerId = String(charger.chargerId || fallbackId || '').trim();
+  const loc = String(charger.location || '교실').trim() || '교실';
+  const isClassroom = loc === '교실';
+  const yearNum = charger.purchaseYear ? Number(String(charger.purchaseYear).replace(/[^\d]/g, '').slice(0, 4)) : '';
+  const setIfPresent = function (key, val) {
+    if (idx[key] !== undefined) rowArr[idx[key]] = val;
+  };
+  setIfPresent('chargerId', chargerId);
+  setIfPresent('purchaseYear', yearNum && !isNaN(yearNum) ? yearNum : '');
+  setIfPresent('chargerType', charger.chargerType !== undefined ? String(charger.chargerType || '') : (rowArr[idx.chargerType] || ''));
+  setIfPresent('manufacturer', String(charger.manufacturer || '').trim());
+  setIfPresent('modelName', String(charger.modelName || '').trim());
+  setIfPresent('serial', String(charger.serial || '').trim());
+  setIfPresent('capacity', Number(charger.capacity || 0));
+  setIfPresent('location', loc);
+  setIfPresent('grade', isClassroom ? (charger.grade || '') : '');
+  setIfPresent('classNum', isClassroom ? (charger.classNum || '') : '');
+  setIfPresent('status', String(charger.status || '정상').trim() || '정상');
+  setIfPresent('note', String(charger.note || '').trim());
+}
+
 function handleUpsertCharger_(payload, authUser) {
   const charger = payload.charger || {};
   const chargerId = String(charger.chargerId || '').trim();
@@ -1534,44 +1580,79 @@ function handleUpsertCharger_(payload, authUser) {
   const lookupId = String(charger.originalChargerId || chargerId).trim();
 
   const sheet = getSheet_('Chargers');
-  const rows = sheet.getDataRange().getValues();
-  const idx = buildHeaderIndex_(rows[0]);
-  const isClassroom = String(charger.location || '교실') === '교실';
+  const headers = ensureChargerHeaders_(sheet);
+  const lastRow = sheet.getLastRow();
+  const rows = lastRow >= 1 ? sheet.getRange(1, 1, lastRow, headers.length).getValues() : [headers];
+  const idx = buildHeaderIndex_(headers);
 
   for (let r = 1; r < rows.length; r++) {
-    if (String(rows[r][idx.chargerId]) === lookupId) {
-      rows[r][idx.chargerId] = chargerId;
-      rows[r][idx.purchaseYear] = charger.purchaseYear || '';
-      rows[r][idx.chargerType] = charger.chargerType || '';
-      rows[r][idx.manufacturer] = charger.manufacturer || '';
-      rows[r][idx.modelName] = charger.modelName || '';
-      rows[r][idx.capacity] = Number(charger.capacity || 0);
-      rows[r][idx.location] = charger.location || '교실';
-      rows[r][idx.grade] = isClassroom ? charger.grade || '' : '';
-      rows[r][idx.classNum] = isClassroom ? charger.classNum || '' : '';
-      rows[r][idx.status] = charger.status || '정상';
-      rows[r][idx.note] = charger.note || '';
-      sheet.getRange(r + 1, 1, 1, rows[0].length).setValues([rows[r]]);
+    if (String(rows[r][idx.chargerId]).trim() === lookupId) {
+      writeChargerFieldsByHeader_(rows[r], idx, charger, chargerId);
+      sheet.getRange(r + 1, 1, 1, headers.length).setValues([rows[r]]);
       appendAuditLog_(authUser.name, authUser.role, '충전함 정보 수정', chargerId + ' (' + (charger.modelName || '') + ')');
       return { chargerId: chargerId };
     }
   }
 
-  sheet.appendRow([
-    chargerId,
-    charger.purchaseYear || '',
-    charger.chargerType || '',
-    charger.manufacturer || '',
-    charger.modelName || '',
-    Number(charger.capacity || 0),
-    charger.location || '교실',
-    isClassroom ? charger.grade || '' : '',
-    isClassroom ? charger.classNum || '' : '',
-    charger.status || '정상',
-    charger.note || '',
-  ]);
+  const newRow = new Array(headers.length).fill('');
+  writeChargerFieldsByHeader_(newRow, idx, charger, chargerId);
+  sheet.getRange(rows.length + 1, 1, 1, headers.length).setValues([newRow]);
   appendAuditLog_(authUser.name, authUser.role, '충전함 등록', chargerId + ' (' + (charger.modelName || '') + ')');
   return { chargerId: chargerId };
+}
+
+function handleBulkUpsertChargers_(payload, authUser) {
+  const items = Array.isArray(payload.chargers) ? payload.chargers : [];
+  if (items.length === 0) throw new Error('등록할 충전함 데이터가 없습니다.');
+
+  const sheet = getSheet_('Chargers');
+  const headers = ensureChargerHeaders_(sheet);
+  const lastRow = sheet.getLastRow();
+  const rows = lastRow >= 1 ? sheet.getRange(1, 1, lastRow, headers.length).getValues() : [headers];
+  const idx = buildHeaderIndex_(headers);
+
+  const rowMap = {};
+  for (let r = 1; r < rows.length; r++) {
+    const existingId = String(rows[r][idx.chargerId] || '').trim();
+    if (existingId) rowMap[existingId] = r;
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  const rowsToAppend = [];
+
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i] || {};
+    const chargerId = String(c.chargerId || '').trim();
+    if (!chargerId) continue;
+
+    if (rowMap[chargerId] !== undefined) {
+      const rIdx = rowMap[chargerId];
+      writeChargerFieldsByHeader_(rows[rIdx], idx, c, chargerId);
+      updatedCount += 1;
+    } else {
+      const newRow = new Array(headers.length).fill('');
+      writeChargerFieldsByHeader_(newRow, idx, c, chargerId);
+      rowsToAppend.push(newRow);
+      rowMap[chargerId] = -1;
+      addedCount += 1;
+    }
+  }
+
+  if (rows.length > 1) {
+    sheet.getRange(2, 1, rows.length - 1, headers.length).setValues(rows.slice(1));
+  }
+  if (rowsToAppend.length > 0) {
+    sheet.getRange(rows.length + 1, 1, rowsToAppend.length, headers.length).setValues(rowsToAppend);
+  }
+
+  appendAuditLog_(
+    authUser.name,
+    authUser.role,
+    '충전함 일괄 등록',
+    '신규 ' + addedCount + '건 / 수정 ' + updatedCount + '건 (총 ' + (addedCount + updatedCount) + '건)'
+  );
+  return { addedCount: addedCount, updatedCount: updatedCount };
 }
 
 function handleDeleteCharger_(payload, authUser) {
@@ -1773,16 +1854,19 @@ function buildBootstrapPayload_() {
     };
   });
   const chargers = readSheetAsObjects_('Chargers').map(function (c) {
+    const loc = String(c.location || '').trim() || (c.grade && c.classNum ? '교실' : '미지정');
+    const isClassroom = loc === '교실';
     return {
       chargerId: String(c.chargerId || ''),
-      purchaseYear: c.purchaseYear === '' ? null : Number(c.purchaseYear),
+      purchaseYear: c.purchaseYear === '' || c.purchaseYear == null ? null : Number(c.purchaseYear),
       chargerType: String(c.chargerType || ''),
       manufacturer: String(c.manufacturer || ''),
       modelName: String(c.modelName || ''),
+      serial: String(c.serial || c.serialNumber || ''),
       capacity: Number(c.capacity || 0),
-      location: String(c.location || '교실'),
-      grade: c.grade === '' ? null : Number(c.grade),
-      classNum: c.classNum === '' ? null : Number(c.classNum),
+      location: loc,
+      grade: !isClassroom || c.grade === '' || c.grade == null ? null : Number(c.grade),
+      classNum: !isClassroom || c.classNum === '' || c.classNum == null ? null : Number(c.classNum),
       status: String(c.status || '정상'),
       note: String(c.note || ''),
     };

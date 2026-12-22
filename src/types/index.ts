@@ -80,21 +80,22 @@ export interface DeviceRecord {
 }
 
 export type ChargerStatus = '정상' | '일부불량' | '점검필요';
-export type ChargerAssetStatus = '정상' | '일부불량' | '점검필요' | '수리중';
-export type ChargerLocation = '교실' | '보관' | '수리';
+export type ChargerAssetStatus = '정상' | '일부불량' | '점검필요' | '수리중' | '미사용';
+export type ChargerLocation = '교실' | '보관' | '수리' | string;
 
 export interface ChargerRecord {
-  chargerId: string; // 관리번호 (예: CHG-2024-01)
+  chargerId: string; // 관리번호 (예: CHG-2026-01)
   purchaseYear: number | null; // 도입연도 (예: 2023, 2024, 2026)
-  chargerType: string; // 충전함 종류 (예: 이동형 카트, 고정형 캐비닛, 벽걸이형)
-  manufacturer: string; // 제조사 (예: 삼성, 엔스페이스, 현대)
-  modelName: string; // 모델명
-  capacity: number; // 수납/충전 가능 대수 (예: 25, 30, 32)
-  location: ChargerLocation; // 위치 (교실 / 보관 / 수리)
+  chargerType: string; // (레거시 호환용 선택 항목)
+  manufacturer: string; // 제조사 (예: 등대씨앤씨, 앱코)
+  modelName: string; // 모델명 (예: S16-30PODG-U, PB4-S32W_D)
+  serial?: string; // 시리얼번호 (예: 1, 4523, 2112)
+  capacity: number; // 수납/충전 가능 대수 (예: 30, 32)
+  location: ChargerLocation; // '교실' 또는 부서·특별실 명칭 (예: '교육정보부', 'IOT 동아리실')
   grade: number | null; // 배치 학년 (교실일 때)
   classNum: number | null; // 배치 반 (교실일 때)
-  status: ChargerAssetStatus; // 상태 (정상 / 일부불량 / 점검필요 / 수리중)
-  note: string; // 비고 (포트 불량 위치, 열쇠 분실 등)
+  status: ChargerAssetStatus; // 상태 (정상 / 일부불량 / 점검필요 / 수리중 / 미사용)
+  note: string; // 비고 (층수, 포트 불량 위치, 열쇠 보관 등)
 }
 
 export interface InspectionRecord {

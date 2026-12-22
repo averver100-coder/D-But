@@ -1,20 +1,31 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BatteryCharging,
   CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  GripHorizontal,
+  Maximize2,
+  Minus,
   Pencil,
   Plus,
   Search,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from 'lucide-react';
 import {
   ChargerAssetStatus,
-  ChargerLocation,
   ChargerRecord,
 } from '../types';
+import {
+  downloadChargerTemplateExcel,
+  parseChargerSpreadsheet,
+  parsePurchaseYear,
+  ParsedChargerImportResult,
+} from '../utils/chargerExcelImport';
 import { compareGradeClass } from '../utils/gradeClassSort';
 
 interface ChargerManagerProps {
@@ -22,23 +33,22 @@ interface ChargerManagerProps {
   onUpsertCharger: (
     charger: ChargerRecord & { originalChargerId?: string }
   ) => Promise<void>;
+  onBulkUpsertChargers: (chargers: ChargerRecord[]) => Promise<void>;
   onDeleteCharger: (chargerId: string) => Promise<void>;
 }
 
-const CHARGER_TYPE_OPTIONS = [
-  '이동형 카트',
-  '고정형 캐비닛',
-  '벽걸이형',
-  '탁상형 멀티충전기',
-];
-const MANUFACTURER_SUGGESTIONS = ['삼성', '엔스페이스', '현대', '아라테크'];
+const DEFAULT_MODEL_SUGGESTIONS = ['S16-30PODG-U', 'PB4-S32W_D', 'PB4-S32W'];
+const DEFAULT_MANUFACTURER_SUGGESTIONS = ['등대씨앤씨', '앱코', '삼성', '엔스페이스', '현대', '아라테크'];
+const DEFAULT_ROOM_SUGGESTIONS = ['교육정보부', 'IOT 동아리실', '정보지원실', '창고', '보관', '수리'];
 const CHARGER_STATUS_OPTIONS: ChargerAssetStatus[] = [
   '정상',
-  '일부불량',
   '점검필요',
   '수리중',
+  '일부불량',
+  '미사용',
 ];
-const CHARGER_LOCATION_OPTIONS: ChargerLocation[] = ['교실', '보관', '수리'];
+
+type PlacementMode = 'classroom' | 'custom';
 
 function getStatusBadgeStyle(status: ChargerAssetStatus): string {
   switch (status) {
@@ -50,12 +60,78 @@ function getStatusBadgeStyle(status: ChargerAssetStatus): string {
       return 'border-orange-200 bg-orange-50 text-orange-800';
     case '수리중':
       return 'border-red-200 bg-red-50 text-red-700';
+    case '미사용':
+      return 'border-slate-200 bg-slate-100 text-slate-600';
   }
+}
+
+function isClassroomCharger(c: ChargerRecord): boolean {
+  return c.location === '교실' && c.grade != null && c.classNum != null;
+}
+
+function formatChargerLocationLabel(c: ChargerRecord): string {
+  if (isClassroomCharger(c)) {
+    return `${c.grade}학년 ${c.classNum}반`;
+  }
+  return c.location || '미지정';
+}
+
+function suggestNextChargerId(
+  chargers: ChargerRecord[],
+  yearStr: string,
+  extraUsedId?: string
+): string {
+  const parsedYear = parsePurchaseYear(yearStr);
+  const year = parsedYear ? String(parsedYear) : String(new Date().getFullYear());
+  const prefix = `CHG-${year}-`;
+  const used = new Set(chargers.map((c) => c.chargerId.trim()));
+  if (extraUsedId) used.add(extraUsedId.trim());
+
+  let maxNum = 0;
+  for (const id of used) {
+    if (id.startsWith(prefix)) {
+      const m = id.slice(prefix.length).match(/^(\d+)$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxNum) maxNum = n;
+      }
+    }
+  }
+  let next = Math.max(maxNum + 1, 1);
+  let candidate = `${prefix}${String(next).padStart(2, '0')}`;
+  while (used.has(candidate)) {
+    next += 1;
+    candidate = `${prefix}${String(next).padStart(2, '0')}`;
+  }
+  return candidate;
+}
+
+function getNextIdAfterSave(
+  chargers: ChargerRecord[],
+  justSavedId: string,
+  yearStr: string
+): string {
+  const used = new Set(chargers.map((c) => c.chargerId.trim()));
+  used.add(justSavedId.trim());
+  const match = justSavedId.trim().match(/^(.*?)(\d+)$/);
+  if (match) {
+    const [, prefix, numStr] = match;
+    let num = Number(numStr) + 1;
+    const pad = numStr.length;
+    let candidate = `${prefix}${String(num).padStart(pad, '0')}`;
+    while (used.has(candidate)) {
+      num += 1;
+      candidate = `${prefix}${String(num).padStart(pad, '0')}`;
+    }
+    return candidate;
+  }
+  return suggestNextChargerId(chargers, yearStr, justSavedId);
 }
 
 export function ChargerManager({
   chargers,
   onUpsertCharger,
+  onBulkUpsertChargers,
   onDeleteCharger,
 }: ChargerManagerProps) {
   const [query, setQuery] = useState('');
@@ -63,22 +139,46 @@ export function ChargerManager({
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [gradeFilter, setGradeFilter] = useState<string>('ALL');
 
-  // Create / Edit modal state
-  const [modalOpen, setModalOpen] = useState(false);
+  // Create / Edit modeless floating panel state
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [keepOpenOnCreate, setKeepOpenOnCreate] = useState(true);
+  const [lastSavedNotice, setLastSavedNotice] = useState('');
+  const [panelPos, setPanelPos] = useState<{ x: number; y: number } | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  // Form fields (1:1 matched with 충전함.xlsx)
   const [editingOriginalId, setEditingOriginalId] = useState<string | null>(null);
+  const [legacyChargerType, setLegacyChargerType] = useState('');
   const [chargerId, setChargerId] = useState('');
   const [purchaseYear, setPurchaseYear] = useState('2026');
-  const [chargerType, setChargerType] = useState('이동형 카트');
-  const [manufacturer, setManufacturer] = useState('엔스페이스');
   const [modelName, setModelName] = useState('');
+  const [serial, setSerial] = useState('');
+  const [manufacturer, setManufacturer] = useState('');
   const [capacity, setCapacity] = useState('30');
-  const [location, setLocation] = useState<ChargerLocation>('교실');
+  const [placementMode, setPlacementMode] = useState<PlacementMode>('classroom');
   const [grade, setGrade] = useState('1');
   const [classNum, setClassNum] = useState('1');
+  const [customLocation, setCustomLocation] = useState('');
   const [status, setStatus] = useState<ChargerAssetStatus>('정상');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Bulk Excel/CSV import modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importFileName, setImportFileName] = useState('');
+  const [importPreview, setImportPreview] = useState<ParsedChargerImportResult | null>(null);
+  const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Delete confirmation modal state
   const [deleteTarget, setDeleteTarget] = useState<ChargerRecord | null>(null);
@@ -89,13 +189,83 @@ export function ChargerManager({
       if (e.key !== 'Escape') return;
       if (deleteTarget) {
         setDeleteTarget(null);
-      } else if (modalOpen) {
-        setModalOpen(false);
+      } else if (importModalOpen) {
+        setImportModalOpen(false);
+      } else if (panelOpen) {
+        setPanelOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, deleteTarget]);
+  }, [panelOpen, importModalOpen, deleteTarget]);
+
+  // Clamp floating panel back into viewport on resize
+  useEffect(() => {
+    if (!panelPos || !panelOpen) return;
+    const handleResize = () => {
+      const rect = panelRef.current?.getBoundingClientRect();
+      const width = rect?.width ?? 460;
+      const height = rect?.height ?? 80;
+      setPanelPos((prev) => {
+        if (!prev) return prev;
+        const maxX = Math.max(8, window.innerWidth - width - 8);
+        const maxY = Math.max(
+          8,
+          window.innerHeight - Math.min(height, window.innerHeight - 16) - 8
+        );
+        return {
+          x: Math.min(Math.max(8, prev.x), maxX),
+          y: Math.min(Math.max(8, prev.y), maxY),
+        };
+      });
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [panelPos, panelOpen]);
+
+  // Handle pointer drag for floating panel header
+  useEffect(() => {
+    if (!dragging) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds) return;
+      const maxX = Math.max(8, window.innerWidth - ds.width - 8);
+      const maxY = Math.max(
+        8,
+        window.innerHeight - Math.min(ds.height, window.innerHeight - 16) - 8
+      );
+      const nextX = Math.min(Math.max(8, e.clientX - ds.offsetX), maxX);
+      const nextY = Math.min(Math.max(8, e.clientY - ds.offsetY), maxY);
+      setPanelPos({ x: nextX, y: nextY });
+    };
+    const handlePointerUp = () => {
+      dragStateRef.current = null;
+      setDragging(false);
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [dragging]);
+
+  const handleHeaderPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const rect = panelRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragStateRef.current = {
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    setPanelPos({ x: rect.left, y: rect.top });
+    setDragging(true);
+  };
 
   const availableYears = useMemo(() => {
     const set = new Set<number>();
@@ -105,12 +275,42 @@ export function ChargerManager({
     return Array.from(set).sort((a, b) => b - a);
   }, [chargers]);
 
+  const modelSuggestions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_MODEL_SUGGESTIONS);
+    for (const c of chargers) {
+      if (c.modelName?.trim()) set.add(c.modelName.trim());
+    }
+    return Array.from(set);
+  }, [chargers]);
+
+  const manufacturerSuggestions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_MANUFACTURER_SUGGESTIONS);
+    for (const c of chargers) {
+      if (c.manufacturer?.trim()) set.add(c.manufacturer.trim());
+    }
+    return Array.from(set);
+  }, [chargers]);
+
+  const roomSuggestions = useMemo(() => {
+    const set = new Set<string>(DEFAULT_ROOM_SUGGESTIONS);
+    for (const c of chargers) {
+      if (c.location && c.location !== '교실') {
+        set.add(c.location.trim());
+      }
+    }
+    return Array.from(set);
+  }, [chargers]);
+
   const summary = useMemo(() => {
-    const classroomCount = chargers.filter((c) => c.location === '교실').length;
-    const warningCount = chargers.filter((c) => c.status !== '정상').length;
+    const classroomCount = chargers.filter((c) => isClassroomCharger(c)).length;
+    const customRoomCount = chargers.length - classroomCount;
+    const warningCount = chargers.filter(
+      (c) => c.status !== '정상' && c.status !== '미사용'
+    ).length;
     return {
       total: chargers.length,
       classroomCount,
+      customRoomCount,
       warningCount,
     };
   }, [chargers]);
@@ -125,73 +325,86 @@ export function ChargerManager({
         if (statusFilter !== 'ALL' && c.status !== statusFilter) {
           return false;
         }
-        if (gradeFilter === 'UNASSIGNED') {
-          if (c.location === '교실') return false;
+        if (gradeFilter === 'CUSTOM') {
+          if (isClassroomCharger(c)) return false;
         } else if (gradeFilter !== 'ALL') {
-          if (c.location !== '교실' || String(c.grade ?? '') !== gradeFilter) {
+          if (!isClassroomCharger(c) || String(c.grade ?? '') !== gradeFilter) {
             return false;
           }
         }
         if (!q) return true;
-        const classLabel =
-          c.location === '교실' && c.grade && c.classNum
-            ? `${c.grade}학년 ${c.classNum}반 ${c.grade}-${c.classNum}`
-            : c.location;
+        const locLabel = isClassroomCharger(c)
+          ? `${c.grade}학년 ${c.classNum}반 ${c.grade}-${c.classNum}`
+          : c.location || '';
         return (
           c.chargerId.toLowerCase().includes(q) ||
-          c.chargerType.toLowerCase().includes(q) ||
-          c.manufacturer.toLowerCase().includes(q) ||
           c.modelName.toLowerCase().includes(q) ||
+          (c.serial || '').toLowerCase().includes(q) ||
+          c.manufacturer.toLowerCase().includes(q) ||
+          (c.chargerType || '').toLowerCase().includes(q) ||
           c.note.toLowerCase().includes(q) ||
-          classLabel.toLowerCase().includes(q)
+          locLabel.toLowerCase().includes(q) ||
+          String(c.purchaseYear ?? '').includes(q)
         );
       })
       .sort((a, b) => {
-        // 교실 배치 우선, 학년·반 오름차순, 그 다음 관리번호순
-        const locOrder = (loc: ChargerLocation) =>
-          loc === '교실' ? 0 : loc === '보관' ? 1 : 2;
-        const diffLoc = locOrder(a.location) - locOrder(b.location);
-        if (diffLoc !== 0) return diffLoc;
-        if (a.location === '교실' && b.location === '교실') {
+        const aClass = isClassroomCharger(a);
+        const bClass = isClassroomCharger(b);
+        if (aClass && !bClass) return -1;
+        if (!aClass && bClass) return 1;
+        if (aClass && bClass) {
           const gcDiff = compareGradeClass(a, b);
           if (gcDiff !== 0) return gcDiff;
+        } else {
+          const locDiff = (a.location || '').localeCompare(b.location || '', 'ko');
+          if (locDiff !== 0) return locDiff;
         }
         return a.chargerId.localeCompare(b.chargerId, 'ko', { numeric: true });
       });
   }, [chargers, query, yearFilter, statusFilter, gradeFilter]);
 
   const openCreateModal = () => {
+    const defaultYear = '2026';
     setEditingOriginalId(null);
-    setChargerId(`CHG-2026-${String(chargers.length + 1).padStart(2, '0')}`);
-    setPurchaseYear('2026');
-    setChargerType('이동형 카트');
-    setManufacturer('엔스페이스');
+    setLegacyChargerType('');
+    setChargerId(suggestNextChargerId(chargers, defaultYear));
+    setPurchaseYear(defaultYear);
     setModelName('');
+    setSerial('');
+    setManufacturer('');
     setCapacity('30');
-    setLocation('교실');
+    setPlacementMode('classroom');
     setGrade('1');
     setClassNum('1');
+    setCustomLocation('');
     setStatus('정상');
     setNote('');
     setFormError('');
-    setModalOpen(true);
+    setLastSavedNotice('');
+    setMinimized(false);
+    setPanelOpen(true);
   };
 
   const openEditModal = (c: ChargerRecord) => {
+    const classroom = isClassroomCharger(c);
     setEditingOriginalId(c.chargerId);
+    setLegacyChargerType(c.chargerType || '');
     setChargerId(c.chargerId);
     setPurchaseYear(c.purchaseYear ? String(c.purchaseYear) : '');
-    setChargerType(c.chargerType || '이동형 카트');
-    setManufacturer(c.manufacturer || '');
     setModelName(c.modelName || '');
+    setSerial(c.serial || '');
+    setManufacturer(c.manufacturer || '');
     setCapacity(String(c.capacity || 30));
-    setLocation(c.location);
+    setPlacementMode(classroom ? 'classroom' : 'custom');
     setGrade(String(c.grade ?? 1));
     setClassNum(String(c.classNum ?? 1));
+    setCustomLocation(classroom ? '' : c.location || '');
     setStatus(c.status);
     setNote(c.note || '');
     setFormError('');
-    setModalOpen(true);
+    setLastSavedNotice('');
+    setMinimized(false);
+    setPanelOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -203,49 +416,89 @@ export function ChargerManager({
       setFormError('관리번호를 입력해 주세요.');
       return;
     }
-    if (!manufacturer.trim() || !modelName.trim()) {
-      setFormError('제조사와 모델명을 모두 입력해 주세요.');
+    if (!modelName.trim()) {
+      setFormError('모델명을 입력해 주세요.');
+      return;
+    }
+    if (!manufacturer.trim()) {
+      setFormError('제조사를 입력해 주세요.');
       return;
     }
 
-    const parsedYear = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
-    if (parsedYear !== null && (!Number.isInteger(parsedYear) || parsedYear < 2015 || parsedYear > 2040)) {
-      setFormError('도입연도를 올바르게 입력해 주세요. (예: 2024)');
+    const parsedYear = purchaseYear.trim() ? parsePurchaseYear(purchaseYear) : null;
+    if (purchaseYear.trim() && (parsedYear === null || parsedYear < 2015 || parsedYear > 2040)) {
+      setFormError('도입연도를 올바르게 입력해 주세요. (예: 2026 또는 2026년도)');
       return;
     }
 
     const parsedCapacity = Number(capacity);
     if (!Number.isFinite(parsedCapacity) || parsedCapacity <= 0) {
-      setFormError('수납/충전 가능 대수는 1 이상의 숫자로 입력해 주세요.');
+      setFormError('수납 가능 대수는 1 이상의 숫자로 입력해 주세요.');
       return;
     }
 
-    if (location === '교실') {
+    let finalLocation = '교실';
+    let finalGrade: number | null = null;
+    let finalClassNum: number | null = null;
+
+    if (placementMode === 'classroom') {
       const g = Number(grade);
       const c = Number(classNum);
       if (!Number.isInteger(g) || g < 1 || g > 3 || !Number.isInteger(c) || c < 1 || c > 20) {
         setFormError('교실 배치 시 학년(1~3)과 반(1~20)을 올바르게 입력해 주세요.');
         return;
       }
+      finalLocation = '교실';
+      finalGrade = g;
+      finalClassNum = c;
+    } else {
+      const custom = customLocation.trim();
+      if (!custom) {
+        setFormError('부서·특별실 또는 기타 위치 명칭을 입력해 주세요.');
+        return;
+      }
+      finalLocation = custom;
+      finalGrade = null;
+      finalClassNum = null;
     }
 
     setSaving(true);
+    setLastSavedNotice('');
     try {
+      const isCreate = !editingOriginalId;
       await onUpsertCharger({
         originalChargerId: editingOriginalId ?? undefined,
         chargerId: cleanId,
         purchaseYear: parsedYear,
-        chargerType: chargerType.trim() || '이동형 카트',
+        chargerType: legacyChargerType,
         manufacturer: manufacturer.trim(),
         modelName: modelName.trim(),
+        serial: serial.trim(),
         capacity: Math.round(parsedCapacity),
-        location,
-        grade: location === '교실' ? Number(grade) : null,
-        classNum: location === '교실' ? Number(classNum) : null,
+        location: finalLocation,
+        grade: finalGrade,
+        classNum: finalClassNum,
         status,
         note: note.trim(),
       });
-      setModalOpen(false);
+
+      if (isCreate && keepOpenOnCreate) {
+        // 연속 등록 모드: 연도·모델·제조사·수납대수·위치 유형은 유지하고 다음 입력을 준비
+        setChargerId(getNextIdAfterSave(chargers, cleanId, purchaseYear));
+        setSerial('');
+        if (placementMode === 'classroom') {
+          const nextClass = Number(classNum) + 1;
+          if (Number.isInteger(nextClass) && nextClass >= 1 && nextClass <= 20) {
+            setClassNum(String(nextClass));
+          }
+        }
+        setStatus('정상');
+        setNote('');
+        setLastSavedNotice(`${cleanId} 등록 완료 — 이어서 다음 충전함을 입력하세요.`);
+      } else {
+        setPanelOpen(false);
+        setLastSavedNotice('');
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : '충전함 저장에 실패했습니다.');
     } finally {
@@ -264,6 +517,48 @@ export function ChargerManager({
     }
   };
 
+  const openImportModal = () => {
+    setImportFileName('');
+    setImportPreview(null);
+    setImportError('');
+    setImportModalOpen(true);
+  };
+
+  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportFileName(file.name);
+    setImportError('');
+    setImportPreview(null);
+    try {
+      const parsed = await parseChargerSpreadsheet(file, chargers);
+      setImportPreview(parsed);
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : '엑셀/CSV 파일을 읽지 못했습니다.'
+      );
+    }
+  };
+
+  const handleRunBulkImport = async () => {
+    if (!importPreview || importPreview.items.length === 0) return;
+    setImporting(true);
+    setImportError('');
+    try {
+      await onBulkUpsertChargers(importPreview.items);
+      setImportModalOpen(false);
+      setImportPreview(null);
+      setImportFileName('');
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : '충전함 일괄 등록 중 오류가 발생했습니다.'
+      );
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
       {/* Header Bar */}
@@ -277,19 +572,31 @@ export function ChargerManager({
               연도별 충전함 관리 ({summary.total}대)
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-              교실 배치 {summary.classroomCount}대 · 이상/점검 필요 {summary.warningCount}대 — <span className="font-mono">Chargers</span> 시트와 실시간 연동됩니다.
+              교실 배치 {summary.classroomCount}대 · 부서·특별실 {summary.customRoomCount}대 · 점검/이상 {summary.warningCount}대 —{' '}
+              <span className="font-mono">Chargers</span> 시트와 실시간 연동됩니다.
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          + 충전함 등록
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openImportModal}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Upload className="h-3.5 w-3.5 text-emerald-600" />
+            엑셀/CSV 일괄 등록
+          </button>
+
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            충전함 등록
+          </button>
+        </div>
       </div>
 
       {/* Filter & Search Toolbar */}
@@ -300,7 +607,7 @@ export function ChargerManager({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="관리번호(CHG-), 제조사, 모델명, 종류, 비고 검색"
+            placeholder="관리번호, 모델명, 시리얼번호, 제조사, 학년/반·부서, 비고 검색"
             className="h-10 w-full rounded-lg border border-slate-200 bg-white pr-3 pl-9 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
           />
         </div>
@@ -339,7 +646,7 @@ export function ChargerManager({
 
         <div className="md:col-span-3">
           <select
-            aria-label="배치 학년 필터"
+            aria-label="배치 학년 및 위치 필터"
             value={gradeFilter}
             onChange={(e) => setGradeFilter(e.target.value)}
             className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
@@ -348,7 +655,7 @@ export function ChargerManager({
             <option value="1">1학년 교실</option>
             <option value="2">2학년 교실</option>
             <option value="3">3학년 교실</option>
-            <option value="UNASSIGNED">보관 / 수리 (미배치)</option>
+            <option value="CUSTOM">부서 · 특별실 / 기타</option>
           </select>
         </div>
       </div>
@@ -358,28 +665,39 @@ export function ChargerManager({
         <div className="p-10 text-center">
           <p className="text-sm text-slate-500">
             {chargers.length === 0
-              ? '등록된 충전함이 없습니다. 첫 충전함을 등록해 주세요.'
+              ? '등록된 충전함이 없습니다. 개별 등록하거나 엑셀 파일로 일괄 등록해 주세요.'
               : '검색·필터 조건에 맞는 충전함이 없습니다.'}
           </p>
           {chargers.length === 0 && (
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              <Plus className="h-4 w-4" />
-              + 충전함 등록
-            </button>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={openImportModal}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                <Upload className="h-3.5 w-3.5 text-emerald-600" />
+                엑셀/CSV 일괄 등록
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                <Plus className="h-4 w-4" />
+                충전함 등록
+              </button>
+            </div>
           )}
         </div>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] border-collapse text-left text-sm">
+          <table className="w-full min-w-[960px] border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                 <th className="px-5 py-3">관리번호</th>
                 <th className="px-4 py-3">도입연도</th>
-                <th className="px-4 py-3">종류 · 제조사 · 모델명</th>
+                <th className="px-4 py-3">모델명 · 제조사</th>
+                <th className="px-4 py-3">시리얼번호</th>
                 <th className="px-4 py-3 text-right">용량</th>
                 <th className="px-4 py-3">배치 학급 / 위치</th>
                 <th className="px-4 py-3">상태</th>
@@ -389,12 +707,18 @@ export function ChargerManager({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredChargers.map((c) => {
-                const isWarning = c.status !== '정상';
+                const isWarning = c.status !== '정상' && c.status !== '미사용';
+                const isEditingRow = panelOpen && editingOriginalId === c.chargerId;
+                const classroom = isClassroomCharger(c);
                 return (
                   <tr
                     key={c.chargerId}
                     className={`transition-colors ${
-                      isWarning ? 'bg-amber-50/20 hover:bg-amber-50/40' : 'hover:bg-slate-50/70'
+                      isEditingRow
+                        ? 'bg-blue-50/50 ring-1 ring-inset ring-blue-300'
+                        : isWarning
+                        ? 'bg-amber-50/20 hover:bg-amber-50/40'
+                        : 'hover:bg-slate-50/70'
                     }`}
                   >
                     <td className="px-5 py-3.5 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
@@ -410,12 +734,12 @@ export function ChargerManager({
                         {c.modelName || '-'}
                       </div>
                       <div className="mt-0.5 text-xs text-slate-500">
-                        <span>{c.chargerType || '-'}</span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-300">
-                          ·
-                        </span>
-                        <span>{c.manufacturer || '-'}</span>
+                        {c.manufacturer || '-'}
                       </div>
+                    </td>
+
+                    <td className="px-4 py-3.5 font-mono text-xs text-slate-700 whitespace-nowrap">
+                      {c.serial || <span className="text-slate-300">-</span>}
                     </td>
 
                     <td className="px-4 py-3.5 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
@@ -423,19 +747,21 @@ export function ChargerManager({
                     </td>
 
                     <td className="px-4 py-3.5 whitespace-nowrap">
-                      {c.location === '교실' ? (
+                      {classroom ? (
                         <span className="text-xs font-semibold text-slate-900 tabular-nums">
-                          {c.grade}학년 {c.classNum}반
+                          {formatChargerLocationLabel(c)}
                         </span>
                       ) : (
                         <span
-                          className={`rounded-md px-2 py-0.5 text-xs font-semibold ${
-                            c.location === '보관'
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${
+                            c.location === '수리'
+                              ? 'bg-red-50 text-red-700'
+                              : c.location === '보관'
                               ? 'bg-slate-100 text-slate-700'
-                              : 'bg-red-50 text-red-700'
+                              : 'bg-indigo-50 text-indigo-700'
                           }`}
                         >
-                          {c.location}
+                          {c.location || '미지정'}
                         </span>
                       )}
                     </td>
@@ -455,7 +781,7 @@ export function ChargerManager({
                       </span>
                     </td>
 
-                    <td className="max-w-[220px] px-4 py-3.5 text-xs text-slate-600">
+                    <td className="max-w-[200px] px-4 py-3.5 text-xs text-slate-600">
                       <span className="line-clamp-2" title={c.note}>
                         {c.note || <span className="text-slate-300">-</span>}
                       </span>
@@ -490,39 +816,99 @@ export function ChargerManager({
         </div>
       )}
 
-      {/* Create / Edit Charger Modal */}
-      {modalOpen && (
+      {/* Create / Edit Charger Modeless Floating Panel */}
+      {panelOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
-          onClick={() => setModalOpen(false)}
+          ref={panelRef}
           role="dialog"
-          aria-modal="true"
+          aria-modal="false"
+          aria-label={editingOriginalId ? '충전함 정보 수정' : '신규 충전함 등록'}
+          style={
+            panelPos
+              ? { left: `${panelPos.x}px`, top: `${panelPos.y}px` }
+              : undefined
+          }
+          className={`fixed z-40 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl ${
+            panelPos ? '' : 'right-5 bottom-5'
+          } ${
+            minimized
+              ? 'w-[calc(100vw-2rem)] sm:w-[360px]'
+              : 'max-h-[calc(100vh-2.5rem)] w-[calc(100vw-2rem)] sm:w-[460px]'
+          } ${dragging ? 'select-none opacity-95' : ''}`}
         >
+          {/* Draggable Header Bar */}
           <div
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
+            onPointerDown={handleHeaderPointerDown}
+            className="flex shrink-0 cursor-move select-none items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3 touch-none"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {editingOriginalId ? '충전함 정보 수정' : '신규 충전함 등록'}
-                </h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  도입연도별 충전함의 종류, 제조사, 모델명, 수납 용량 및 교실 배치를 관리합니다.
-                </p>
+            <div className="flex min-w-0 items-center gap-2">
+              <GripHorizontal className="h-4 w-4 shrink-0 text-slate-400" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="truncate text-sm font-bold text-slate-900">
+                    {editingOriginalId ? '충전함 정보 수정' : '신규 충전함 등록'}
+                  </h3>
+                  {minimized && (
+                    <span className="truncate rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                      {editingOriginalId || chargerId || '작성 중'}
+                    </span>
+                  )}
+                </div>
+                {!minimized && (
+                  <p className="truncate text-[11px] text-slate-500">
+                    열어둔 채로 뒤쪽 목록 검색·필터를 자유롭게 이용할 수 있습니다.
+                  </p>
+                )}
               </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => setMinimized((v) => !v)}
+                aria-label={minimized ? '펼치기' : '최소화'}
+                title={minimized ? '펼치기' : '최소화'}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
+              >
+                {minimized ? (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Minus className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPanelOpen(false)}
                 aria-label="닫기"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                title="닫기"
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+          </div>
 
-            <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {!minimized && (
+            <form onSubmit={handleSubmit} className="overflow-y-auto px-4 py-4 space-y-3">
+              {lastSavedNotice && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    {lastSavedNotice}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLastSavedNotice('')}
+                    aria-label="알림 닫기"
+                    className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              {/* Row 1: 관리번호 | 도입연도 */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">
                     관리번호 (<span className="font-mono">chargerId</span>)
@@ -532,45 +918,57 @@ export function ChargerManager({
                     required
                     value={chargerId}
                     onChange={(e) => setChargerId(e.target.value)}
-                    placeholder="예: CHG-2026-03"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    placeholder="예: CHG-2026-01"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700">도입연도</label>
                   <input
-                    type="number"
-                    required
-                    min={2015}
-                    max={2040}
+                    type="text"
                     value={purchaseYear}
                     onChange={(e) => setPurchaseYear(e.target.value)}
-                    placeholder="예: 2024"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    placeholder="예: 2026 또는 2026년도"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {/* Row 2: 모델명 | 시리얼번호 */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700">충전함 종류</label>
+                  <label className="block text-xs font-medium text-slate-700">모델명</label>
                   <input
                     type="text"
                     required
-                    list="charger-type-options"
-                    value={chargerType}
-                    onChange={(e) => setChargerType(e.target.value)}
-                    placeholder="예: 이동형 카트"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    list="charger-model-options"
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                    placeholder="예: S16-30PODG-U"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
-                  <datalist id="charger-type-options">
-                    {CHARGER_TYPE_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt} />
+                  <datalist id="charger-model-options">
+                    {modelSuggestions.map((m) => (
+                      <option key={m} value={m} />
                     ))}
                   </datalist>
                 </div>
 
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">시리얼번호</label>
+                  <input
+                    type="text"
+                    value={serial}
+                    onChange={(e) => setSerial(e.target.value)}
+                    placeholder="예: 1, 4523, 2112"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Row 3: 제조사 | 수납 가능 대수 */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">제조사</label>
                   <input
@@ -579,28 +977,14 @@ export function ChargerManager({
                     list="charger-manufacturer-options"
                     value={manufacturer}
                     onChange={(e) => setManufacturer(e.target.value)}
-                    placeholder="예: 삼성, 엔스페이스, 현대"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    placeholder="예: 등대씨앤씨, 앱코"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                   <datalist id="charger-manufacturer-options">
-                    {MANUFACTURER_SUGGESTIONS.map((m) => (
+                    {manufacturerSuggestions.map((m) => (
                       <option key={m} value={m} />
                     ))}
                   </datalist>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700">모델명</label>
-                  <input
-                    type="text"
-                    required
-                    value={modelName}
-                    onChange={(e) => setModelName(e.target.value)}
-                    placeholder="예: EN-CART-32C"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                  />
                 </div>
 
                 <div>
@@ -615,33 +999,110 @@ export function ChargerManager({
                     value={capacity}
                     onChange={(e) => setCapacity(e.target.value)}
                     placeholder="30"
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">위치</label>
-                  <select
-                    value={location}
-                    onChange={(e) => setLocation(e.target.value as ChargerLocation)}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+              {/* Row 4: 배치 구분 (교실 vs 부서·특별실/기타) */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    배치 구분 (위치 유형)
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="배치 위치 유형"
+                    className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5"
                   >
-                    {CHARGER_LOCATION_OPTIONS.map((loc) => (
-                      <option key={loc} value={loc}>
-                        {loc}
-                      </option>
-                    ))}
-                  </select>
+                    <button
+                      type="button"
+                      onClick={() => setPlacementMode('classroom')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        placementMode === 'classroom'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      교실(학년·반)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPlacementMode('custom')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        placementMode === 'custom'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      부서·특별실/기타
+                    </button>
+                  </div>
                 </div>
 
+                {placementMode === 'classroom' ? (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        배치 학년
+                      </label>
+                      <select
+                        value={grade}
+                        onChange={(e) => setGrade(e.target.value)}
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                      >
+                        <option value="1">1학년</option>
+                        <option value="2">2학년</option>
+                        <option value="3">3학년</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600">
+                        배치 반
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        required
+                        value={classNum}
+                        onChange={(e) => setClassNum(e.target.value)}
+                        placeholder="1~12"
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600">
+                      부서·특별실 / 위치 명칭
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      list="charger-room-options"
+                      value={customLocation}
+                      onChange={(e) => setCustomLocation(e.target.value)}
+                      placeholder="예: 교육정보부, IOT 동아리실, 정보지원실, 창고"
+                      className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    />
+                    <datalist id="charger-room-options">
+                      {roomSuggestions.map((room) => (
+                        <option key={room} value={room} />
+                      ))}
+                    </datalist>
+                  </div>
+                )}
+              </div>
+
+              {/* Row 5 & 6: 상태 | 비고 */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700">상태</label>
                   <select
                     value={status}
                     onChange={(e) => setStatus(e.target.value as ChargerAssetStatus)}
-                    className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
                   >
                     {CHARGER_STATUS_OPTIONS.map((st) => (
                       <option key={st} value={st}>
@@ -650,48 +1111,19 @@ export function ChargerManager({
                     ))}
                   </select>
                 </div>
-              </div>
 
-              {location === '교실' && (
-                <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700">배치 학년</label>
-                    <select
-                      value={grade}
-                      onChange={(e) => setGrade(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                    >
-                      <option value="1">1학년</option>
-                      <option value="2">2학년</option>
-                      <option value="3">3학년</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700">배치 반</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      required
-                      value={classNum}
-                      onChange={(e) => setClassNum(e.target.value)}
-                      className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                    />
-                  </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    비고 (층수, 포트 불량, 열쇠 보관 등)
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="예: 4층 / 우측 14번 포트 접촉 불량"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                  />
                 </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  비고 (포트 불량 위치, 열쇠 분실 등)
-                </label>
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="예: 우측 14번 포트 접촉 불량 / 여분 열쇠 정보지원실 보관"
-                  className="mt-1.5 h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
-                />
               </div>
 
               {formError && (
@@ -700,23 +1132,228 @@ export function ChargerManager({
                 </p>
               )}
 
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="h-10 rounded-lg border border-slate-200 px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  취소
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="h-10 rounded-lg bg-slate-900 px-5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {saving ? '저장 중...' : editingOriginalId ? '수정 저장' : '충전함 등록'}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                {!editingOriginalId ? (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-700 select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepOpenOnCreate}
+                      onChange={(e) => setKeepOpenOnCreate(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-blue-500"
+                    />
+                    계속 등록
+                  </label>
+                ) : (
+                  <span className="text-[11px] text-slate-400">
+                    저장 시 창이 자동으로 닫힙니다.
+                  </span>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPanelOpen(false)}
+                    className="h-9 rounded-lg border border-slate-200 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    닫기
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="h-9 rounded-lg bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {saving ? '저장 중...' : editingOriginalId ? '수정 저장' : '충전함 등록'}
+                  </button>
+                </div>
               </div>
             </form>
+          )}
+        </div>
+      )}
+
+      {/* Bulk Excel/CSV Import Modal */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+          onClick={() => !importing && setImportModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="충전함 엑셀/CSV 일괄 등록"
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  충전함 엑셀 / CSV 일괄 등록
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  <span className="font-mono">충전함.xlsx</span>(&lsquo;연도별 디벗 보관함&rsquo; 시트)의{' '}
+                  <span className="font-medium text-slate-700">
+                    관리번호 | 연도 | 모델명 | 시리얼번호 | 제조사 | 수납 가능 대수 | 학년/반 | 비고
+                  </span>{' '}
+                  헤더를 그대로 읽어 <span className="font-mono">Chargers</span> 시트에 일괄 등록합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => setImportModalOpen(false)}
+                aria-label="닫기"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-600">
+                    <FileSpreadsheet className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-slate-800">
+                      {importFileName || '업로드할 .xlsx / .xls / .csv 파일을 선택하세요.'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      `3학년 9반`은 교실로, `교육정보부`·`IOT 동아리실` 등은 부서·특별실 위치로 자동 분류됩니다.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadChargerTemplateExcel()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    양식 받기
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleImportFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    파일 선택
+                  </button>
+                </div>
+              </div>
+
+              {importError && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                  {importError}
+                </p>
+              )}
+
+              {importPreview && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="rounded-md bg-slate-100 px-2 py-1 font-medium text-slate-700">
+                      시트: <strong className="font-semibold text-slate-900">{importPreview.sheetName}</strong>
+                    </span>
+                    <span className="rounded-md bg-emerald-50 px-2 py-1 font-semibold text-emerald-700 tabular-nums">
+                      신규 등록 {importPreview.addedCount}건
+                    </span>
+                    <span className="rounded-md bg-blue-50 px-2 py-1 font-semibold text-blue-700 tabular-nums">
+                      기존 갱신 {importPreview.updatedCount}건
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      (총 {importPreview.items.length}건)
+                    </span>
+                  </div>
+
+                  <div className="max-h-[42vh] overflow-auto rounded-xl border border-slate-200">
+                    <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-slate-600 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+                        <tr>
+                          <th className="px-3 py-2 font-semibold">관리번호</th>
+                          <th className="px-3 py-2 font-semibold">연도</th>
+                          <th className="px-3 py-2 font-semibold">모델명</th>
+                          <th className="px-3 py-2 font-semibold">시리얼번호</th>
+                          <th className="px-3 py-2 font-semibold">제조사</th>
+                          <th className="px-3 py-2 text-right font-semibold">용량</th>
+                          <th className="px-3 py-2 font-semibold">배치 위치</th>
+                          <th className="px-3 py-2 font-semibold">상태</th>
+                          <th className="px-3 py-2 font-semibold">비고</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {importPreview.items.map((item) => (
+                          <tr key={item.chargerId} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900 whitespace-nowrap">
+                              {item.chargerId}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
+                              {item.purchaseYear ? `${item.purchaseYear}년형` : '-'}
+                            </td>
+                            <td className="px-3 py-2 font-medium text-slate-900">
+                              {item.modelName || '-'}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-700 whitespace-nowrap">
+                              {item.serial || '-'}
+                            </td>
+                            <td className="px-3 py-2 text-slate-700">
+                              {item.manufacturer || '-'}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums">
+                              {item.capacity}대
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              {isClassroomCharger(item) ? (
+                                <span className="font-semibold text-slate-900">
+                                  {formatChargerLocationLabel(item)}
+                                </span>
+                              ) : (
+                                <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
+                                  {item.location}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 whitespace-nowrap">{item.status}</td>
+                            <td className="px-3 py-2 text-slate-600">{item.note || '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => setImportModalOpen(false)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={importing || !importPreview || importPreview.items.length === 0}
+                onClick={handleRunBulkImport}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {importing
+                  ? '일괄 등록 중...'
+                  : importPreview
+                  ? `${importPreview.items.length}건 일괄 등록 실행`
+                  : '일괄 등록 실행'}
+              </button>
+            </div>
           </div>
         </div>
       )}

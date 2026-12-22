@@ -481,11 +481,40 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
       .sort(compareGradeClass);
   }
 
+  const chargers = Array.isArray(raw.chargers)
+    ? raw.chargers.map((rawC) => {
+        const c = rawC as ChargerRecord & Record<string, unknown>;
+        const rawLoc = String(c.location ?? '').trim();
+        const gradeVal = c.grade === null || c.grade === undefined || String(c.grade).trim() === '' ? null : Number(c.grade);
+        const classVal = c.classNum === null || c.classNum === undefined || String(c.classNum).trim() === '' ? null : Number(c.classNum);
+        const location = rawLoc || (gradeVal && classVal ? '교실' : '미지정');
+        const isClassroom = location === '교실';
+        const rawYear = c.purchaseYear === null || c.purchaseYear === undefined || String(c.purchaseYear).trim() === '' ? '' : String(c.purchaseYear);
+        const yearMatch = rawYear.match(/(19|20)\d{2}/);
+        const purchaseYear = yearMatch ? Number(yearMatch[0]) : null;
+        return {
+          ...c,
+          chargerId: String(c.chargerId ?? '').trim(),
+          purchaseYear,
+          chargerType: String(c.chargerType ?? '').trim(),
+          manufacturer: String(c.manufacturer ?? '').trim(),
+          modelName: String(c.modelName ?? '').trim(),
+          serial: String(c.serial ?? c.serialNumber ?? c['시리얼번호'] ?? '').trim(),
+          capacity: Number(c.capacity) || 0,
+          location,
+          grade: isClassroom ? gradeVal : null,
+          classNum: isClassroom ? classVal : null,
+          status: (String(c.status ?? '').trim() || '정상') as ChargerRecord['status'],
+          note: String(c.note ?? '').trim(),
+        };
+      })
+    : [];
+
   return {
     users,
     students: Array.isArray(raw.students) ? raw.students : [],
     deviceModels: Array.isArray(raw.deviceModels) ? raw.deviceModels : [],
-    chargers: Array.isArray(raw.chargers) ? raw.chargers : [],
+    chargers,
     classSettings,
     devices,
     inspections: Array.isArray(raw.inspections) ? raw.inspections : [],
@@ -2146,16 +2175,19 @@ export const gasApi = {
       const lookupId = (charger.originalChargerId || cleanId).trim();
       const existing = mockDb.chargers.find((c) => c.chargerId === lookupId);
 
+      const cleanLoc = String(charger.location || '교실').trim() || '교실';
+      const isClassroom = cleanLoc === '교실';
       const normalized: ChargerRecord = {
         chargerId: cleanId,
         purchaseYear: charger.purchaseYear ?? null,
-        chargerType: charger.chargerType.trim() || '이동형 카트',
+        chargerType: (charger.chargerType ?? '').trim(),
         manufacturer: charger.manufacturer.trim(),
         modelName: charger.modelName.trim(),
+        serial: (charger.serial ?? '').trim(),
         capacity: Number(charger.capacity) || 0,
-        location: charger.location,
-        grade: charger.location === '교실' ? charger.grade : null,
-        classNum: charger.location === '교실' ? charger.classNum : null,
+        location: cleanLoc,
+        grade: isClassroom ? charger.grade : null,
+        classNum: isClassroom ? charger.classNum : null,
         status: charger.status,
         note: charger.note.trim(),
       };
@@ -2170,7 +2202,7 @@ export const gasApi = {
           session.role,
           '충전함 정보 수정',
           `${normalized.chargerId} (${normalized.manufacturer} ${normalized.modelName}, ${
-            normalized.location === '교실'
+            isClassroom
               ? `${normalized.grade}-${normalized.classNum}`
               : normalized.location
           }, ${normalized.status})`
@@ -2199,6 +2231,86 @@ export const gasApi = {
       charger,
     });
     return res.data ?? this.fetchBootstrap(true);
+  },
+
+  /**
+   * 관리자: 충전함 엑셀/CSV 일괄 등록 (기존 관리번호는 덮어쓰기)
+   */
+  async bulkUpsertChargers(
+    session: AuthSession,
+    chargers: ChargerRecord[]
+  ): Promise<{ snapshot: AppDataSnapshot; addedCount: number; updatedCount: number }> {
+    if (!GAS_API_URL) {
+      let addedCount = 0;
+      let updatedCount = 0;
+      for (const charger of chargers) {
+        const cleanId = charger.chargerId.trim();
+        if (!cleanId) continue;
+        const cleanLoc = String(charger.location || '교실').trim() || '교실';
+        const isClassroom = cleanLoc === '교실';
+        const normalized: ChargerRecord = {
+          chargerId: cleanId,
+          purchaseYear: charger.purchaseYear ?? null,
+          chargerType: (charger.chargerType ?? '').trim(),
+          manufacturer: charger.manufacturer.trim(),
+          modelName: charger.modelName.trim(),
+          serial: (charger.serial ?? '').trim(),
+          capacity: Number(charger.capacity) || 0,
+          location: cleanLoc,
+          grade: isClassroom ? charger.grade : null,
+          classNum: isClassroom ? charger.classNum : null,
+          status: charger.status || '정상',
+          note: charger.note.trim(),
+        };
+        const existing = mockDb.chargers.find((c) => c.chargerId === cleanId);
+        if (existing) {
+          Object.assign(existing, normalized);
+          updatedCount += 1;
+        } else {
+          mockDb.chargers.push(normalized);
+          addedCount += 1;
+        }
+      }
+      appendMockAudit(
+        session.name,
+        session.role,
+        '충전함 일괄 등록',
+        `신규 ${addedCount}건 / 수정 ${updatedCount}건 (총 ${addedCount + updatedCount}건)`
+      );
+      bumpMockVersion();
+      const snapshot = await this.fetchBootstrap(true);
+      return { snapshot, addedCount, updatedCount };
+    }
+
+    try {
+      const res = await postGas<{ addedCount: number; updatedCount: number }>({
+        action: 'bulkUpsertChargers',
+        actor: session.name,
+        role: session.role,
+        chargers,
+      });
+      const snapshot = res.data ?? (await this.fetchBootstrap(true));
+      return {
+        snapshot,
+        addedCount: res.result?.addedCount ?? chargers.length,
+        updatedCount: res.result?.updatedCount ?? 0,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      // 배포된 GAS 스크립트에 bulkUpsertChargers 액션이 아직 없을 때 순차 upsert로 안전 폴백
+      if (msg.includes('action') || msg.includes('알 수 없는') || msg.includes('지원하지 않')) {
+        let lastSnap: AppDataSnapshot | null = null;
+        for (const c of chargers) {
+          lastSnap = await this.upsertCharger(session, c);
+        }
+        return {
+          snapshot: lastSnap ?? (await this.fetchBootstrap(true)),
+          addedCount: chargers.length,
+          updatedCount: 0,
+        };
+      }
+      throw err;
+    }
   },
 
   /**

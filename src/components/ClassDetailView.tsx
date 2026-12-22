@@ -210,7 +210,8 @@ export function ClassDetailView({
                     {ch.manufacturer} {ch.modelName}
                   </span>
                   <span className="text-slate-500 tabular-nums">
-                    ({ch.chargerType} · {ch.capacity}대)
+                    ({ch.chargerType ? `${ch.chargerType} · ` : ''}
+                    {ch.capacity}대{ch.serial ? ` · S/N ${ch.serial}` : ''})
                   </span>
                   <span
                     className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
@@ -218,6 +219,8 @@ export function ClassDetailView({
                         ? 'bg-emerald-100 text-emerald-800'
                         : ch.status === '수리중'
                         ? 'bg-red-100 text-red-700'
+                        : ch.status === '미사용'
+                        ? 'bg-slate-200 text-slate-700'
                         : 'bg-amber-100 text-amber-800'
                     }`}
                   >

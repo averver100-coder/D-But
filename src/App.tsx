@@ -740,6 +740,21 @@ export default function App() {
     }
   };
 
+  const handleBulkUpsertChargers = async (chargers: ChargerRecord[]) => {
+    if (!session) return;
+    try {
+      const res = await gasApi.bulkUpsertChargers(session, chargers);
+      setData(res.snapshot);
+      showToast(
+        'success',
+        `충전함 일괄 등록 완료 (신규 ${res.addedCount}건 / 수정 ${res.updatedCount}건)`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '충전함 일괄 등록 실패');
+      throw err;
+    }
+  };
+
   const handleDeleteCharger = async (chargerId: string) => {
     if (!session) return;
     try {
@@ -1180,6 +1195,7 @@ export default function App() {
                   onDeleteDeviceModel={handleDeleteDeviceModel}
                   onBulkAssignDeviceModelsByGrade={handleBulkAssignDeviceModelsByGrade}
                   onUpsertCharger={handleUpsertCharger}
+                  onBulkUpsertChargers={handleBulkUpsertChargers}
                   onDeleteCharger={handleDeleteCharger}
                   onOpenCsvModal={() => setCsvModalOpen(true)}
                   onRollover={handleRollover}

@@ -74,6 +74,7 @@ interface AdminPanelViewProps {
   onUpsertCharger: (
     charger: ChargerRecord & { originalChargerId?: string }
   ) => Promise<void>;
+  onBulkUpsertChargers: (chargers: ChargerRecord[]) => Promise<void>;
   onDeleteCharger: (chargerId: string) => Promise<void>;
   onOpenCsvModal: () => void;
   onRollover: () => Promise<void>;
@@ -140,6 +141,7 @@ export function AdminPanelView({
   onDeleteDeviceModel,
   onBulkAssignDeviceModelsByGrade,
   onUpsertCharger,
+  onBulkUpsertChargers,
   onDeleteCharger,
   onOpenCsvModal,
   onRollover,
@@ -791,6 +793,7 @@ export function AdminPanelView({
         <ChargerManager
           chargers={data.chargers ?? []}
           onUpsertCharger={onUpsertCharger}
+          onBulkUpsertChargers={onBulkUpsertChargers}
           onDeleteCharger={onDeleteCharger}
         />
       )}
