@@ -1274,6 +1274,21 @@ export function ChargerManager({
                     </span>
                   </div>
 
+                  {importPreview.detectedColumns.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] text-slate-600">
+                      <span className="font-semibold text-slate-700 mr-1">헤더 매핑:</span>
+                      {importPreview.detectedColumns.map((col) => (
+                        <span
+                          key={col.field}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-700"
+                        >
+                          <strong className="text-blue-700">{col.columnLetter}</strong>
+                          <span>{col.headerText}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="max-h-[42vh] overflow-auto rounded-xl border border-slate-200">
                     <table className="w-full min-w-[720px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 bg-slate-50 text-slate-600 shadow-[inset_0_-1px_0_0_#e2e8f0]">

@@ -1,8 +1,29 @@
 import * as XLSX from 'xlsx';
 import { ChargerAssetStatus, ChargerRecord } from '../types';
 
+export type ChargerColumnField =
+  | 'chargerId'
+  | 'purchaseYear'
+  | 'modelName'
+  | 'serial'
+  | 'manufacturer'
+  | 'capacity'
+  | 'placement'
+  | 'grade'
+  | 'classNum'
+  | 'status'
+  | 'note'
+  | 'chargerType';
+
+export interface DetectedColumnMapping {
+  field: ChargerColumnField;
+  columnLetter: string;
+  headerText: string;
+}
+
 export interface ParsedChargerImportResult {
   sheetName: string;
+  detectedColumns: DetectedColumnMapping[];
   items: ChargerRecord[];
   addedCount: number;
   updatedCount: number;
@@ -17,28 +38,45 @@ const VALID_STATUSES: ChargerAssetStatus[] = [
   '미사용',
 ];
 
-type ColumnField =
-  | 'chargerId'
-  | 'purchaseYear'
-  | 'modelName'
-  | 'serial'
-  | 'manufacturer'
-  | 'capacity'
-  | 'placement'
-  | 'grade'
-  | 'classNum'
-  | 'status'
-  | 'note'
-  | 'chargerType';
-
-const HEADER_ALIASES: Record<ColumnField, string[]> = {
-  chargerId: ['관리번호', 'chargerid', '자산번호', '번호', 'id'],
-  purchaseYear: ['연도', '도입연도', '도입년도', '구입연도', 'purchaseyear', 'year'],
-  modelName: ['모델명', '모델', 'modelname', 'model'],
-  serial: ['시리얼번호', '시리얼', '일련번호', 's/n', 'sn', 'serial', 'serialnumber'],
-  manufacturer: ['제조사', '제조업체', '브랜드', 'manufacturer', 'maker'],
-  capacity: ['수납가능대수', '수납대수', '충전가능대수', '수용대수', '용량', '대수', '수량', 'capacity'],
-  placement: ['학년/반', '학년반', '배치학급', '배치위치', '설치위치', '위치', '장소', '교실', 'location'],
+const HEADER_ALIASES: Record<ChargerColumnField, string[]> = {
+  chargerId: ['관리번호', 'chargerid', '자산번호', 'assetid', 'id'],
+  purchaseYear: ['연도', '년도', '도입연도', '도입년도', '구입연도', 'purchaseyear', 'year'],
+  modelName: ['모델명', '모델', '제품명', 'modelname', 'model'],
+  serial: [
+    '시리얼번호',
+    '시리얼넘버',
+    '시리얼',
+    '일련번호',
+    '제조번호',
+    's/n',
+    'sn',
+    'serial',
+    'serialno',
+    'serialnumber',
+  ],
+  manufacturer: ['제조사', '제조업체', '제조회사', '브랜드', 'manufacturer', 'maker'],
+  capacity: [
+    '수납가능대수',
+    '수납대수',
+    '충전가능대수',
+    '수용대수',
+    '용량',
+    '대수',
+    '수량',
+    'capacity',
+  ],
+  placement: [
+    '학년/반',
+    '학년반',
+    '배치학급',
+    '배치위치',
+    '설치위치',
+    '설치장소',
+    '위치',
+    '장소',
+    '교실',
+    'location',
+  ],
   grade: ['학년', 'grade'],
   classNum: ['반', 'classnum', 'class'],
   status: ['상태', 'status'],
@@ -46,35 +84,66 @@ const HEADER_ALIASES: Record<ColumnField, string[]> = {
   chargerType: ['종류', '충전함종류', 'chargertype', 'type'],
 };
 
+const FIELD_ORDER: ChargerColumnField[] = [
+  'chargerId',
+  'purchaseYear',
+  'modelName',
+  'serial',
+  'manufacturer',
+  'capacity',
+  'placement',
+  'grade',
+  'classNum',
+  'status',
+  'note',
+  'chargerType',
+];
+
 function normalizeHeader(raw: unknown): string {
   return String(raw ?? '')
+    .replace(/[\uFEFF\u00A0\u200B]/g, '')
     .trim()
     .toLowerCase()
     .replace(/\s+/g, '')
-    .replace(/[()[\]]/g, '');
+    .replace(/[()[\]:：·•]/g, '');
 }
 
-function matchHeaderField(raw: unknown): ColumnField | null {
+function matchHeaderField(raw: unknown): ChargerColumnField | null {
   const norm = normalizeHeader(raw);
   if (!norm) return null;
-  for (const [field, aliases] of Object.entries(HEADER_ALIASES) as [ColumnField, string[]][]) {
-    if (aliases.some((alias) => norm === alias)) {
+
+  // 1) Exact match against explicit aliases first (prevents any cross-column drift)
+  for (const field of FIELD_ORDER) {
+    if (HEADER_ALIASES[field].some((alias) => norm === alias)) {
       return field;
     }
   }
-  // Soft partial fallback for longer Korean headers (e.g. "수납 가능 대수(대)")
-  if (norm.includes('관리번호') || norm.includes('chargerid')) return 'chargerId';
-  if (norm.includes('연도') || norm.includes('년도')) return 'purchaseYear';
-  if (norm.includes('시리얼') || norm.includes('일련번호')) return 'serial';
-  if (norm.includes('모델')) return 'modelName';
-  if (norm.includes('제조사') || norm.includes('업체')) return 'manufacturer';
-  if (norm.includes('수납') || norm.includes('용량') || norm.includes('대수')) return 'capacity';
-  if (norm.includes('학년/반') || norm.includes('학년반') || norm.includes('위치') || norm.includes('장소')) {
+
+  // 2) Strict partial fallback (ordered carefully so 시리얼/일련번호 never collides with 모델/관리번호)
+  if (norm.includes('관리번호') || norm.includes('chargerid') || norm.includes('자산번호')) {
+    return 'chargerId';
+  }
+  if (norm.includes('시리얼') || norm.includes('일련번호') || norm.includes('제조번호') || norm.includes('serial') || norm.includes('s/n')) {
+    return 'serial';
+  }
+  if (norm.includes('모델명') || norm === '모델' || norm.includes('modelname')) {
+    return 'modelName';
+  }
+  if (norm.includes('연도') || norm.includes('년도')) {
+    return 'purchaseYear';
+  }
+  if (norm.includes('제조사') || norm.includes('제조업체') || norm.includes('manufacturer')) {
+    return 'manufacturer';
+  }
+  if (norm.includes('수납') || norm.includes('충전가능') || norm.includes('용량')) {
+    return 'capacity';
+  }
+  if (norm.includes('학년/반') || norm.includes('학년반') || norm.includes('배치위치') || norm.includes('설치위치') || norm.includes('위치')) {
     return 'placement';
   }
   if (norm.includes('상태')) return 'status';
-  if (norm.includes('비고') || norm.includes('메모')) return 'note';
-  if (norm.includes('종류')) return 'chargerType';
+  if (norm.includes('비고') || norm.includes('메모') || norm.includes('특이사항')) return 'note';
+  if (norm.includes('충전함종류') || norm === '종류') return 'chargerType';
   return null;
 }
 
@@ -104,7 +173,7 @@ export function parseChargerPlacement(
   const text = String(rawPlacement ?? '').trim();
 
   if (text) {
-    // 예: "3학년 9반", "3학년9반", "1학년 2반"
+    // 예: "3학년 9반", "3학년9반", "1학년 1반"
     const korMatch = text.match(/(\d+)\s*학년\s*(\d+)\s*반/);
     if (korMatch) {
       const g = Number(korMatch[1]);
@@ -124,7 +193,6 @@ export function parseChargerPlacement(
       }
     }
 
-    // "교실" 텍스트 단독 + 별도 학년/반 컬럼이 있는 경우
     if (text === '교실') {
       const g = Number(String(rawGrade ?? '').replace(/[^\d]/g, ''));
       const c = Number(String(rawClassNum ?? '').replace(/[^\d]/g, ''));
@@ -133,11 +201,10 @@ export function parseChargerPlacement(
       }
     }
 
-    // 그 외는 부서·특별실/기타 명칭 그대로 location에 저장 (예: 교육정보부, IOT 동아리실, 창고)
+    // 부서·특별실/기타 명칭 그대로 location에 저장 (예: 교육정보부, IOT 동아리실, 창고)
     return { location: text, grade: null, classNum: null };
   }
 
-  // 학년/반 컬럼이 별도로 채워진 경우
   const g = Number(String(rawGrade ?? '').replace(/[^\d]/g, ''));
   const c = Number(String(rawClassNum ?? '').replace(/[^\d]/g, ''));
   if (g >= 1 && g <= 6 && c >= 1 && c <= 30) {
@@ -168,40 +235,64 @@ function pickPreferredSheetName(sheetNames: string[]): string {
   );
 }
 
+/**
+ * Reads a worksheet cell strictly by absolute (row, col) coordinates so merged/blank cells
+ * never shift adjacent columns, and preserves formatted strings (e.g. "0001") verbatim.
+ */
+function readSheetCellText(sheet: XLSX.WorkSheet, r: number, c: number): string {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  const cell = sheet[addr] as XLSX.CellObject | undefined;
+  if (!cell) return '';
+  if (cell.t === 's' && typeof cell.v === 'string') {
+    return cell.v.replace(/[\uFEFF\u00A0]/g, ' ').trim();
+  }
+  if (typeof cell.w === 'string' && cell.w.trim() !== '') {
+    return cell.w.replace(/[\uFEFF\u00A0]/g, ' ').trim();
+  }
+  if (cell.v === null || cell.v === undefined) return '';
+  return String(cell.v).replace(/[\uFEFF\u00A0]/g, ' ').trim();
+}
+
 export async function parseChargerSpreadsheet(
   file: File,
   existingChargers: ChargerRecord[]
 ): Promise<ParsedChargerImportResult> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const isCsv = /\.csv$/i.test(file.name);
+
+  // CSV는 UTF-8 문자열로 직접 디코딩해 한글 헤더 깨짐 및 '0001' 앞자리 0 손실을 방지
+  const workbook = isCsv
+    ? XLSX.read(new TextDecoder('utf-8').decode(buffer), {
+        type: 'string',
+        raw: true,
+      })
+    : XLSX.read(buffer, { type: 'array' });
+
   if (!workbook.SheetNames.length) {
     throw new Error('파일에 시트가 없습니다.');
   }
 
   const sheetName = pickPreferredSheetName(workbook.SheetNames);
   const sheet = workbook.Sheets[sheetName];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    defval: '',
-    raw: false,
-  });
-
-  if (rows.length === 0) {
+  if (!sheet || !sheet['!ref']) {
     throw new Error('선택한 파일에 데이터가 없습니다.');
   }
 
-  // Locate header row within the first 8 rows (in case of title rows above header)
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+
+  // Locate header row strictly by absolute row/col coordinates (within first 10 rows)
   let headerRowIdx = -1;
-  let colMap: Partial<Record<ColumnField, number>> = {};
+  let colMap: Partial<Record<ChargerColumnField, number>> = {};
   let bestScore = 0;
 
-  const searchLimit = Math.min(rows.length, 8);
-  for (let r = 0; r < searchLimit; r++) {
-    const candidateMap: Partial<Record<ColumnField, number>> = {};
+  const headerSearchEnd = Math.min(range.e.r, range.s.r + 9);
+  for (let r = range.s.r; r <= headerSearchEnd; r++) {
+    const candidateMap: Partial<Record<ChargerColumnField, number>> = {};
     let score = 0;
-    const row = rows[r] || [];
-    for (let c = 0; c < row.length; c++) {
-      const field = matchHeaderField(row[c]);
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const text = readSheetCellText(sheet, r, c);
+      if (!text) continue;
+      const field = matchHeaderField(text);
       if (field && candidateMap[field] === undefined) {
         candidateMap[field] = c;
         score += 1;
@@ -220,6 +311,17 @@ export async function parseChargerSpreadsheet(
     );
   }
 
+  const detectedColumns: DetectedColumnMapping[] = FIELD_ORDER.filter(
+    (field) => colMap[field] !== undefined
+  ).map((field) => {
+    const colIdx = colMap[field] as number;
+    return {
+      field,
+      columnLetter: XLSX.utils.encode_col(colIdx),
+      headerText: readSheetCellText(sheet, headerRowIdx, colIdx),
+    };
+  });
+
   const existingIds = new Set(existingChargers.map((c) => c.chargerId.trim()));
   const seenInFile = new Set<string>();
   const autoSeqByYear = new Map<string, number>();
@@ -237,10 +339,10 @@ export async function parseChargerSpreadsheet(
     return candidate;
   };
 
-  const getCell = (row: unknown[], field: ColumnField): string => {
-    const idx = colMap[field];
-    if (idx === undefined) return '';
-    return String(row[idx] ?? '').trim();
+  const getCellByField = (r: number, field: ChargerColumnField): string => {
+    const colIdx = colMap[field];
+    if (colIdx === undefined) return '';
+    return readSheetCellText(sheet, r, colIdx);
   };
 
   const items: ChargerRecord[] = [];
@@ -248,26 +350,31 @@ export async function parseChargerSpreadsheet(
   let addedCount = 0;
   let updatedCount = 0;
 
-  for (let r = headerRowIdx + 1; r < rows.length; r++) {
-    const row = rows[r] || [];
-    const hasAnyValue = row.some((cell) => String(cell ?? '').trim() !== '');
+  for (let r = headerRowIdx + 1; r <= range.e.r; r++) {
+    let hasAnyValue = false;
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      if (readSheetCellText(sheet, r, c) !== '') {
+        hasAnyValue = true;
+        break;
+      }
+    }
     if (!hasAnyValue) {
       skippedEmptyRows += 1;
       continue;
     }
 
-    const rawId = getCell(row, 'chargerId');
-    const purchaseYear = parsePurchaseYear(getCell(row, 'purchaseYear'));
-    const modelName = getCell(row, 'modelName');
-    const serial = getCell(row, 'serial');
-    const manufacturer = getCell(row, 'manufacturer');
-    const capacity = parseCapacity(getCell(row, 'capacity'));
-    const placementRaw = getCell(row, 'placement');
-    const gradeRaw = getCell(row, 'grade');
-    const classNumRaw = getCell(row, 'classNum');
-    const status = parseChargerStatus(getCell(row, 'status'));
-    const note = getCell(row, 'note');
-    const chargerType = getCell(row, 'chargerType');
+    const rawId = getCellByField(r, 'chargerId');
+    const purchaseYear = parsePurchaseYear(getCellByField(r, 'purchaseYear'));
+    const modelName = getCellByField(r, 'modelName');
+    const serial = getCellByField(r, 'serial');
+    const manufacturer = getCellByField(r, 'manufacturer');
+    const capacity = parseCapacity(getCellByField(r, 'capacity'));
+    const placementRaw = getCellByField(r, 'placement');
+    const gradeRaw = getCellByField(r, 'grade');
+    const classNumRaw = getCellByField(r, 'classNum');
+    const status = parseChargerStatus(getCellByField(r, 'status'));
+    const note = getCellByField(r, 'note');
+    const chargerType = getCellByField(r, 'chargerType');
 
     // Skip rows that look like subtotal/footer lines with no meaningful asset fields
     if (!rawId && !modelName && !serial && !manufacturer && !placementRaw) {
@@ -279,7 +386,6 @@ export async function parseChargerSpreadsheet(
     const placement = parseChargerPlacement(placementRaw, gradeRaw, classNumRaw);
 
     if (seenInFile.has(chargerId)) {
-      // Later duplicate row overwrites earlier one in preview
       const existingPreviewIdx = items.findIndex((it) => it.chargerId === chargerId);
       if (existingPreviewIdx >= 0) {
         items.splice(existingPreviewIdx, 1);
@@ -299,7 +405,7 @@ export async function parseChargerSpreadsheet(
       chargerType,
       manufacturer,
       modelName,
-      serial,
+      serial, // 앞자리 0 유지되도록 순수 문자열 그대로 저장 (예: "0001", "4536")
       capacity: capacity || 30,
       location: placement.location,
       grade: placement.grade,
@@ -315,6 +421,7 @@ export async function parseChargerSpreadsheet(
 
   return {
     sheetName,
+    detectedColumns,
     items,
     addedCount,
     updatedCount,
@@ -334,8 +441,8 @@ export function downloadChargerTemplateExcel(): string {
     '비고',
   ];
   const samples = [
-    ['CHG-2026-01', '2026년도', 'S16-30PODG-U', '1', '등대씨앤씨', '30', '3학년 9반', '4층'],
-    ['CHG-2025-01', '2025년도', 'PB4-S32W_D', '4523', '앱코', '32', '교육정보부', ''],
+    ['CHG-2025-02', '2025년도', 'PB4-S32W_D', '4536', '앱코', '32', '1학년 1반', '4층'],
+    ['CHG-2026-01', '2026년도', 'S16-30PODG-U', '0001', '등대씨앤씨', '30', '교육정보부', ''],
     ['CHG-2024-01', '2024년도', 'PB4-S32W', '2112', '앱코', '32', 'IOT 동아리실', ''],
   ];
 

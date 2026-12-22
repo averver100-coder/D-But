@@ -484,28 +484,60 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
   const chargers = Array.isArray(raw.chargers)
     ? raw.chargers.map((rawC) => {
         const c = rawC as ChargerRecord & Record<string, unknown>;
-        const rawLoc = String(c.location ?? '').trim();
-        const gradeVal = c.grade === null || c.grade === undefined || String(c.grade).trim() === '' ? null : Number(c.grade);
-        const classVal = c.classNum === null || c.classNum === undefined || String(c.classNum).trim() === '' ? null : Number(c.classNum);
-        const location = rawLoc || (gradeVal && classVal ? '교실' : '미지정');
-        const isClassroom = location === '교실';
-        const rawYear = c.purchaseYear === null || c.purchaseYear === undefined || String(c.purchaseYear).trim() === '' ? '' : String(c.purchaseYear);
+        const pick = (...keys: string[]): unknown => {
+          for (const k of keys) {
+            if (c[k] !== undefined && c[k] !== null && String(c[k]).trim() !== '') {
+              return c[k];
+            }
+          }
+          return '';
+        };
+        const rawLoc = String(pick('location', '학년/반', '학년반', '위치', '배치위치')).trim();
+        const rawGrade = pick('grade', '학년');
+        const rawClass = pick('classNum', '반');
+        let gradeVal =
+          rawGrade === '' || rawGrade === null || rawGrade === undefined
+            ? null
+            : Number(String(rawGrade).replace(/[^\d]/g, ''));
+        let classVal =
+          rawClass === '' || rawClass === null || rawClass === undefined
+            ? null
+            : Number(String(rawClass).replace(/[^\d]/g, ''));
+        let location = rawLoc;
+
+        const korClassMatch = rawLoc.match(/(\d+)\s*학년\s*(\d+)\s*반/);
+        const dashClassMatch = !korClassMatch ? rawLoc.match(/^([1-6])\s*[-]\s*(\d{1,2})\s*반?$/) : null;
+        if (korClassMatch) {
+          location = '교실';
+          gradeVal = Number(korClassMatch[1]);
+          classVal = Number(korClassMatch[2]);
+        } else if (dashClassMatch) {
+          location = '교실';
+          gradeVal = Number(dashClassMatch[1]);
+          classVal = Number(dashClassMatch[2]);
+        } else if (!location) {
+          location = gradeVal && classVal ? '교실' : '미지정';
+        }
+
+        const isClassroom = location === '교실' && gradeVal != null && classVal != null;
+        const rawYear = String(pick('purchaseYear', '연도', '도입연도', '도입년도'));
         const yearMatch = rawYear.match(/(19|20)\d{2}/);
         const purchaseYear = yearMatch ? Number(yearMatch[0]) : null;
+        const rawCap = String(pick('capacity', '수납 가능 대수', '수납대수', '용량'));
+        const capNum = Number(rawCap.replace(/[^\d]/g, ''));
         return {
-          ...c,
-          chargerId: String(c.chargerId ?? '').trim(),
+          chargerId: String(pick('chargerId', '관리번호')).trim(),
           purchaseYear,
-          chargerType: String(c.chargerType ?? '').trim(),
-          manufacturer: String(c.manufacturer ?? '').trim(),
-          modelName: String(c.modelName ?? '').trim(),
-          serial: String(c.serial ?? c.serialNumber ?? c['시리얼번호'] ?? '').trim(),
-          capacity: Number(c.capacity) || 0,
+          chargerType: String(pick('chargerType', '종류', '충전함종류')).trim(),
+          manufacturer: String(pick('manufacturer', '제조사')).trim(),
+          modelName: String(pick('modelName', '모델명', '모델')).trim(),
+          serial: String(pick('serial', 'serialNumber', '시리얼번호', '시리얼', '일련번호')).trim(),
+          capacity: Number.isFinite(capNum) && capNum > 0 ? capNum : 0,
           location,
           grade: isClassroom ? gradeVal : null,
           classNum: isClassroom ? classVal : null,
-          status: (String(c.status ?? '').trim() || '정상') as ChargerRecord['status'],
-          note: String(c.note ?? '').trim(),
+          status: (String(pick('status', '상태')).trim() || '정상') as ChargerRecord['status'],
+          note: String(pick('note', '비고')).trim(),
         };
       })
     : [];
