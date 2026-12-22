@@ -218,9 +218,14 @@ export function AdminPanelView({
 
   const chargerSummary = useMemo(() => {
     const list = data.chargers ?? [];
-    const deployed = list.filter((c) => c.location === '교실').length;
-    const warning = list.filter((c) => c.status !== '정상').length;
-    return { total: list.length, deployed, warning };
+    const classroom = list.filter(
+      (c) => c.grade != null && c.classNum != null
+    ).length;
+    const other = list.length - classroom;
+    const warning = list.filter(
+      (c) => c.status !== '정상' && c.status !== '미사용'
+    ).length;
+    return { total: list.length, classroom, other, warning };
   }, [data.chargers]);
 
   const policySummary = useMemo(() => {
@@ -677,17 +682,20 @@ export function AdminPanelView({
         <button
           type="button"
           onClick={() => setSubTab('chargers')}
-          title={`교실 배치 기준 · 전체 ${chargerSummary.total}대`}
+          title={`전체 ${chargerSummary.total}대 (교실 ${chargerSummary.classroom} · 기타 ${chargerSummary.other})`}
           className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-left shadow-xs transition-colors hover:border-indigo-200 hover:bg-indigo-50/20"
         >
           <div className="min-w-0">
             <div className="text-[11px] font-semibold text-slate-500">배치 충전함</div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
               <span className="text-lg font-bold leading-tight text-slate-900 tabular-nums">
-                {chargerSummary.deployed}대
+                {chargerSummary.total}대
+              </span>
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 tabular-nums whitespace-nowrap">
+                교실 {chargerSummary.classroom} · 기타 {chargerSummary.other}
               </span>
               {chargerSummary.warning > 0 && (
-                <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
+                <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums whitespace-nowrap">
                   점검 {chargerSummary.warning}대
                 </span>
               )}

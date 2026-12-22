@@ -698,8 +698,8 @@ export function ChargerManager({
                 <th className="px-4 py-3">도입연도</th>
                 <th className="px-4 py-3">모델명 · 제조사</th>
                 <th className="px-4 py-3">시리얼번호</th>
-                <th className="px-4 py-3 text-right">용량</th>
-                <th className="px-4 py-3">배치 학급 / 위치</th>
+                <th className="w-[92px] px-5 py-3 text-center whitespace-nowrap">용량</th>
+                <th className="py-3 pr-4 pl-8 whitespace-nowrap">배치 학급 / 위치</th>
                 <th className="px-4 py-3">상태</th>
                 <th className="px-4 py-3">비고</th>
                 <th className="px-5 py-3 text-right">관리</th>
@@ -742,11 +742,11 @@ export function ChargerManager({
                       {c.serial || <span className="text-slate-300">-</span>}
                     </td>
 
-                    <td className="px-4 py-3.5 text-right font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                    <td className="w-[92px] px-5 py-3.5 text-center font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
                       {c.capacity}대
                     </td>
 
-                    <td className="px-4 py-3.5 whitespace-nowrap">
+                    <td className="py-3.5 pr-4 pl-8 whitespace-nowrap">
                       {classroom ? (
                         <span className="text-xs font-semibold text-slate-900 tabular-nums">
                           {formatChargerLocationLabel(c)}
