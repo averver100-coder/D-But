@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, Edit3, Wifi, X } from 'lucide-react';
 import { DeviceRecord, IpAnomaly } from '../types';
+import { getDisplayDeviceId, isUnassignedDeviceId } from '../utils/gradeClassSort';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DeviceDetailModalProps {
@@ -47,8 +48,13 @@ export function DeviceDetailModal({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-mono text-lg font-bold text-slate-900">
-                {device.deviceId}
+                {getDisplayDeviceId(device.deviceId, '미배정')}
               </h2>
+              {isUnassignedDeviceId(device.deviceId) && (
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">
+                  {device.deviceId}
+                </span>
+              )}
               <IpWarningBadges anomalies={anomalies} />
             </div>
             <p className="mt-0.5 text-xs text-slate-500">
@@ -139,7 +145,7 @@ export function DeviceDetailModal({
           <div>
             <dt className="text-slate-500">관리번호</dt>
             <dd className="mt-0.5 font-mono font-semibold text-slate-900">
-              {device.deviceId}
+              {getDisplayDeviceId(device.deviceId, '미배정')}
             </dd>
           </div>
           <div>

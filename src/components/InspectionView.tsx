@@ -22,7 +22,7 @@ import {
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import { ChargerOverviewPanel } from './ChargerOverviewPanel';
-import { compareGradeClass } from '../utils/gradeClassSort';
+import { compareGradeClass, getDisplayDeviceId } from '../utils/gradeClassSort';
 import {
   FrequentSymptom,
   hasSymptomInText,
@@ -693,7 +693,9 @@ export function InspectionView({
                       <span
                         className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
                           device.enrollmentStatus === '재학' ||
-                          device.enrollmentStatus.trim().toUpperCase() === 'O'
+                          device.enrollmentStatus.trim().toUpperCase() === 'O' ||
+                          device.enrollmentStatus.trim() === '○' ||
+                          device.enrollmentStatus.trim() === '◯'
                             ? 'bg-emerald-50 text-emerald-700'
                             : 'bg-red-100 text-red-700'
                         }`}
@@ -707,7 +709,7 @@ export function InspectionView({
                   {/* 관리번호 · 시리얼 · 도입연도 · 기기종류 · IP주소 */}
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
                     <span className="font-mono font-semibold text-slate-800">
-                      {device.deviceId}
+                      {getDisplayDeviceId(device.deviceId, '미배정')}
                     </span>
                     <span aria-hidden="true" className="text-slate-300">·</span>
                     <span className="font-mono text-slate-500">S/N {device.serial || '-'}</span>

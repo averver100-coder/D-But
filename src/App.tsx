@@ -1274,6 +1274,7 @@ export default function App() {
         <CsvUploadModal
           open={csvModalOpen}
           existingDevices={data?.devices ?? []}
+          deviceModels={data?.deviceModels ?? []}
           onClose={() => setCsvModalOpen(false)}
           onApplyDiff={handleApplyCsvDiff}
         />

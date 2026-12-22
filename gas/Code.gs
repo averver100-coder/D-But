@@ -1259,12 +1259,18 @@ function handleApplyCsvDiff_(payload, authUser) {
       if (idx.studentId !== undefined) {
         sheet.getRange(2, idx.studentId + 1, mergedDataRows.length, 1).setNumberFormat('@');
       }
+      if (idx.serial !== undefined) {
+        sheet.getRange(2, idx.serial + 1, mergedDataRows.length, 1).setNumberFormat('@');
+      }
       sheet.getRange(2, 1, mergedDataRows.length, colCount).setValues(mergedDataRows);
     }
   } else if (addRows.length > 0) {
     const startRow = Math.max(rows.length, 1) + 1;
     if (idx.studentId !== undefined) {
       sheet.getRange(startRow, idx.studentId + 1, addRows.length, 1).setNumberFormat('@');
+    }
+    if (idx.serial !== undefined) {
+      sheet.getRange(startRow, idx.serial + 1, addRows.length, 1).setNumberFormat('@');
     }
     sheet.getRange(startRow, 1, addRows.length, colCount).setValues(addRows);
   }
@@ -2328,7 +2334,7 @@ function readDevicesAsObjects_() {
   const idx = buildDeviceHeaderIndex_(headers);
   const candidates = buildDeviceHeaderCandidates_(headers);
   const validLocations = ['교실', '보관', '수리'];
-  const validStatuses = ['정상', '고장', '분실', '수리중'];
+  const validStatuses = ['정상', '고장', '분실', '수리중', '미배정'];
   const result = [];
 
   for (let i = 1; i < values.length; i++) {
@@ -2350,6 +2356,7 @@ function readDevicesAsObjects_() {
     };
 
     const deviceId = String(getCell('deviceId')).trim();
+    const isUnassignedId = /^UNASSIGNED-/i.test(deviceId);
     const rawStudentId = String(getCell('studentId')).trim();
     let studentName = String(getCell('studentName')).trim();
     let ip = String(getCell('ip')).trim();
@@ -2362,29 +2369,73 @@ function readDevicesAsObjects_() {
     let note = String(getCell('note')).trim();
     let rawComp = getCell('components');
     let effectiveStudentId = rawStudentId;
+    const rawPurchaseYear = getCell('purchaseYear');
+    const rawPurchaseYearStr = String(
+      rawPurchaseYear === null || rawPurchaseYear === undefined ? '' : rawPurchaseYear
+    ).trim();
+    let resolvedPurchaseYear = isValidPurchaseYearString_(rawPurchaseYearStr)
+      ? Number(rawPurchaseYearStr)
+      : null;
 
     // 완전 빈 행 건너뛰기
     if (!deviceId && !rawStudentId && !studentName && !ip) continue;
 
-    // 구버전 19컬럼 appendRow로 3열 밀린 레거시 행 자동 감지 및 복구
-    const isLegacyShifted = /^\d{5}$/.test(ip) && isValidIpv4_(note);
+    // 구버전 19컬럼 appendRow로 3열 밀린 레거시 행 자동 감지 및 복구 (IP 있는 일반 학생 + IP 없는 전입생 모두 포함)
+    const isFiveDigitIp = /^\d{5}$/.test(ip);
+    const matchesShiftedGradeClassNo =
+      isFiveDigitIp &&
+      /^\d$/.test(rawStudentId) &&
+      /^\d{1,2}$/.test(studentName) &&
+      /^\d{1,2}$/.test(rawEnroll) &&
+      Number(rawStudentId) === Number(ip.slice(0, 1)) &&
+      Number(studentName) === Number(ip.slice(1, 3)) &&
+      Number(rawEnroll) === Number(ip.slice(3, 5));
+    const isLegacyShifted = isFiveDigitIp && (isValidIpv4_(note) || matchesShiftedGradeClassNo);
+
     if (isLegacyShifted) {
+      const shiftedModelCol = String(getCell('classNum')).trim();
+      const shiftedLocCol = String(getCell('studentNo')).trim();
+
       effectiveStudentId = ip;
-      ip = note;
+      ip = isValidIpv4_(note) ? note : '';
       if (rawStatus && validStatuses.indexOf(rawStatus) === -1) {
         studentName = rawStatus;
+      } else if (/^\d{1,2}$/.test(studentName)) {
+        studentName = '';
       }
-      if (rawLocation && validLocations.indexOf(rawLocation) === -1 && !deviceType) {
-        deviceType = rawLocation;
+
+      if (isValidPurchaseYearString_(deviceType)) {
+        if (!resolvedPurchaseYear) resolvedPurchaseYear = Number(deviceType);
+        deviceType =
+          rawPurchaseYearStr && !isValidPurchaseYearString_(rawPurchaseYearStr) && isNaN(Number(rawPurchaseYearStr))
+            ? rawPurchaseYearStr
+            : shiftedModelCol && !isValidPurchaseYearString_(shiftedModelCol) && isNaN(Number(shiftedModelCol))
+            ? shiftedModelCol
+            : '';
+      } else if (!deviceType) {
+        if (rawPurchaseYearStr && !isValidPurchaseYearString_(rawPurchaseYearStr) && isNaN(Number(rawPurchaseYearStr))) {
+          deviceType = rawPurchaseYearStr;
+        } else if (rawLocation && validLocations.indexOf(rawLocation) === -1) {
+          deviceType = rawLocation;
+        }
       }
+
       const compStr = String(rawComp === null || rawComp === undefined ? '' : rawComp).trim();
       if (compStr && compStr.charAt(0) !== '{') {
         rawEnroll = compStr;
         rawComp = '';
+      } else if (/^\d+$/.test(rawEnroll)) {
+        rawEnroll = '';
       }
+
       const tailStatus = row.length > 16 ? String(row[16] || '').trim() : '';
-      rawStatus = validStatuses.indexOf(tailStatus) !== -1 ? tailStatus : '정상';
-      rawLocation = '교실';
+      rawStatus =
+        validStatuses.indexOf(tailStatus) !== -1
+          ? tailStatus
+          : isUnassignedId
+          ? '미배정'
+          : '정상';
+      rawLocation = validLocations.indexOf(shiftedLocCol) !== -1 ? shiftedLocCol : '교실';
       if (row.length > 17 && String(row[17] || '').trim().charAt(0) === '{') {
         rawComp = row[17];
       }
@@ -2407,7 +2458,7 @@ function readDevicesAsObjects_() {
         ? String(grade) + String(classNum).padStart(2, '0') + String(studentNo).padStart(2, '0')
         : '');
 
-    let parsedComponents = { pen: true, case: true, charger: true, handedOut: true };
+    let parsedComponents = { pen: true, case: true, charger: true, handedOut: !isUnassignedId };
     if (rawComp) {
       try {
         const p = JSON.parse(String(rawComp));
@@ -2415,18 +2466,25 @@ function readDevicesAsObjects_() {
       } catch (_) {}
     }
 
-    const rawPurchaseYear = getCell('purchaseYear');
-    const rawPurchaseYearStr = String(
-      rawPurchaseYear === null || rawPurchaseYear === undefined ? '' : rawPurchaseYear
-    ).trim();
-    let resolvedPurchaseYear = isValidPurchaseYearString_(rawPurchaseYearStr)
-      ? Number(rawPurchaseYearStr)
-      : null;
-
     let resolvedDeviceType = deviceType || modelName;
 
-    // D열(deviceType)이 비어 있고 E열(purchaseYear)에 비숫자 모델명(예: Galaxy Tab S10 FE)이 밀려 들어간 행 자동 복구
-    if (
+    // D열(deviceType)에 4자리 연도(예: '2025')가 잘못 들어가고 E열(purchaseYear)에 기기종류가 들어간 행 자동 복구
+    if (isValidPurchaseYearString_(resolvedDeviceType)) {
+      if (!resolvedPurchaseYear) {
+        resolvedPurchaseYear = Number(resolvedDeviceType);
+      }
+      if (
+        rawPurchaseYearStr &&
+        !isValidPurchaseYearString_(rawPurchaseYearStr) &&
+        isNaN(Number(rawPurchaseYearStr))
+      ) {
+        resolvedDeviceType = rawPurchaseYearStr;
+      } else if (modelName && !isValidPurchaseYearString_(modelName)) {
+        resolvedDeviceType = modelName;
+      } else {
+        resolvedDeviceType = '';
+      }
+    } else if (
       !resolvedDeviceType &&
       rawPurchaseYearStr &&
       !isValidPurchaseYearString_(rawPurchaseYearStr) &&
@@ -2444,12 +2502,17 @@ function readDevicesAsObjects_() {
       });
       if (isKorean8Col || !col6ClaimedByOther) {
         const gVal = String(row[6] === null || row[6] === undefined ? '' : row[6]).trim();
-        if (gVal) resolvedDeviceType = gVal;
+        if (gVal && !isValidPurchaseYearString_(gVal)) resolvedDeviceType = gVal;
       }
     }
 
     const resolvedLocation = validLocations.indexOf(rawLocation) !== -1 ? rawLocation : '교실';
-    const resolvedStatus = validStatuses.indexOf(rawStatus) !== -1 ? rawStatus : '정상';
+    const resolvedStatus =
+      validStatuses.indexOf(rawStatus) !== -1
+        ? rawStatus
+        : isUnassignedId
+        ? '미배정'
+        : '정상';
     const resolvedEnroll = rawEnroll || '';
 
     result.push({
@@ -2637,32 +2700,31 @@ function repairDevicesShiftedColumns() {
     if (values.length <= 1) return { repaired: 0 };
 
     const headers = values[0];
-    const idx = buildDeviceHeaderIndex_(headers);
-    if (idx.deviceType === undefined || idx.purchaseYear === undefined) {
-      return { repaired: 0, message: 'deviceType 또는 purchaseYear 헤더가 없습니다.' };
-    }
-
+    const normalizedObjects = readDevicesAsObjects_();
     const now = new Date().toISOString();
-    let repaired = 0;
-    const updatedRows = values.slice(1).map(function (row) {
-      const out = padRowToLength_(row, headers.length);
-      const curType = String(out[idx.deviceType] || '').trim();
-      const curPy = String(out[idx.purchaseYear] || '').trim();
-      if (!curType && curPy && !isValidPurchaseYearString_(curPy) && isNaN(Number(curPy))) {
-        out[idx.deviceType] = curPy;
-        out[idx.purchaseYear] = '';
-        if (idx.updatedAt !== undefined) out[idx.updatedAt] = now;
-        repaired++;
-      }
-      return out;
+    const rebuiltRows = normalizedObjects.map(function (obj) {
+      return buildDeviceRowByHeaders_(headers, obj, null, now);
     });
 
-    if (repaired > 0) {
-      sheet.getRange(2, 1, updatedRows.length, headers.length).setValues(updatedRows);
+    if (rebuiltRows.length > 0) {
+      const idx = buildDeviceHeaderIndex_(headers);
+      if (idx.studentId !== undefined) {
+        sheet.getRange(2, idx.studentId + 1, rebuiltRows.length, 1).setNumberFormat('@');
+      }
+      if (idx.serial !== undefined) {
+        sheet.getRange(2, idx.serial + 1, rebuiltRows.length, 1).setNumberFormat('@');
+      }
+      sheet.getRange(2, 1, rebuiltRows.length, headers.length).setValues(rebuiltRows);
+      // 19열 밀림으로 17열 뒤에 잔여 셀이 남아 있는 경우 정리
+      if (sheet.getLastColumn() > headers.length) {
+        sheet
+          .getRange(2, headers.length + 1, rebuiltRows.length, sheet.getLastColumn() - headers.length)
+          .clearContent();
+      }
       bumpDataVersion_();
       SpreadsheetApp.flush();
     }
-    return { repaired: repaired };
+    return { repaired: rebuiltRows.length };
   } finally {
     lock.releaseLock();
   }

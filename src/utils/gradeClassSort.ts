@@ -80,6 +80,25 @@ export function getDisplayStudentId(item: {
 }
 
 /**
+ * 전입생 등 관리번호가 없는 행에 부여된 임시 고유키(UNASSIGNED-학번) 여부 판별
+ */
+export function isUnassignedDeviceId(deviceId: string | null | undefined): boolean {
+  return /^UNASSIGNED-/i.test(String(deviceId ?? '').trim());
+}
+
+/**
+ * 화면 표시용 관리번호 (UNASSIGNED- 임시키는 '-' 또는 '미배정'으로 표시)
+ */
+export function getDisplayDeviceId(
+  deviceId: string | null | undefined,
+  fallback: '-' | '미배정' = '미배정'
+): string {
+  const trimmed = String(deviceId ?? '').trim();
+  if (!trimmed || isUnassignedDeviceId(trimmed)) return fallback;
+  return trimmed;
+}
+
+/**
  * "1-10", "102", "1학년 2반" 같은 학년반 문자열에서 학년/반 숫자를 추출
  */
 export function extractGradeClassNumbers(key: string): { grade: number; classNum: number } {

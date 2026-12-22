@@ -22,7 +22,7 @@ export interface AuthSession {
 }
 
 export type DeviceLocation = '교실' | '보관' | '수리';
-export type DeviceStatus = '정상' | '고장' | '분실' | '수리중';
+export type DeviceStatus = '정상' | '고장' | '분실' | '수리중' | '미배정';
 export type DeviceType = '갤럭시탭' | '웨일북' | '아이패드' | '크롬북' | string;
 export type EnrollmentStatus = '재학' | '전출' | '자퇴';
 
@@ -222,4 +222,6 @@ export interface CsvDiffReport {
   missing: CsvDiffItem[];
   unchangedCount: number;
   parseErrors: string[];
+  unassignedCount?: number;
+  detectedColumns?: { field: string; header: string }[];
 }

@@ -17,6 +17,7 @@ import {
   IpAnomaly,
 } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
+import { getDisplayDeviceId } from '../utils/gradeClassSort';
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import {
@@ -296,8 +297,15 @@ export function ClassDetailView({
           <div className="divide-y divide-slate-100">
             {filteredDevices.map((device) => {
               const anomalies = anomalyMap.get(device.deviceId);
-              const isFaulty = device.status !== '정상';
+              const isUnassigned = device.status === '미배정';
+              const isFaulty = device.status !== '정상' && !isUnassigned;
               const handedOut = device.components.handedOut !== false;
+              const enrollNormalized = (device.enrollmentStatus || '').trim().toUpperCase();
+              const isEnrolledActive =
+                device.enrollmentStatus === '재학' ||
+                enrollNormalized === 'O' ||
+                device.enrollmentStatus?.trim() === '○' ||
+                device.enrollmentStatus?.trim() === '◯';
 
               return (
                 <div
@@ -328,13 +336,17 @@ export function ClassDetailView({
                         {device.enrollmentStatus && (
                           <span
                             className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
-                              device.enrollmentStatus === '재학' ||
-                              device.enrollmentStatus.trim().toUpperCase() === 'O'
+                              isEnrolledActive
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : 'bg-red-100 text-red-700'
                             }`}
                           >
                             {device.enrollmentStatus}
+                          </span>
+                        )}
+                        {isUnassigned && (
+                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                            미배정
                           </span>
                         )}
                         {isFaulty && (
@@ -349,7 +361,7 @@ export function ClassDetailView({
                       {/* 관리번호 · 시리얼번호 · 도입연도 · 기기종류 · IP주소 한눈에 보기 */}
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 tabular-nums">
                         <span className="font-mono font-semibold text-slate-800">
-                          {device.deviceId}
+                          {getDisplayDeviceId(device.deviceId, '미배정')}
                         </span>
                         <span aria-hidden="true" className="text-slate-300">·</span>
                         <span className="font-mono text-slate-500">

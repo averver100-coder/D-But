@@ -1,18 +1,21 @@
+import * as XLSX from 'xlsx';
 import {
   CsvDiffItem,
   CsvDiffReport,
   DeviceLocation,
+  DeviceModelRecord,
   DeviceRecord,
   DeviceStatus,
 } from '../types';
 import {
   compareByStudentIdName,
   getDisplayStudentId,
+  isUnassignedDeviceId,
   parseStudentId,
 } from './gradeClassSort';
 
 const VALID_LOCATIONS: DeviceLocation[] = ['교실', '보관', '수리'];
-const VALID_STATUSES: DeviceStatus[] = ['정상', '고장', '분실', '수리중'];
+const VALID_STATUSES: DeviceStatus[] = ['정상', '고장', '분실', '수리중', '미배정'];
 
 export const STANDARD_CSV_HEADERS = [
   '학번',
@@ -31,6 +34,14 @@ function normalizeHeader(h: string): string {
   return h
     .normalize('NFC')
     .replace(/[\uFEFF\u200B-\u200D\u00A0\u3000\s]+/g, '')
+    .toLowerCase();
+}
+
+function normalizeModelLookup(value: string): string {
+  return value
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
     .toLowerCase();
 }
 
@@ -72,29 +83,67 @@ const HEADER_ALIASES = {
   note: ['비고', '메모', 'note', 'notes', 'memo'],
 } as const;
 
-function parseCsvLine(line: string): string[] {
-  const result: string[] = [];
+type HeaderField = keyof typeof HEADER_ALIASES;
+
+const HEADER_DISPLAY_ORDER: { field: HeaderField; label: string }[] = [
+  { field: 'studentId', label: '학번' },
+  { field: 'studentName', label: '이름' },
+  { field: 'ip', label: 'IP' },
+  { field: 'deviceId', label: '관리번호' },
+  { field: 'serial', label: '시리얼번호' },
+  { field: 'enrollmentStatus', label: '재학여부' },
+  { field: 'deviceType', label: '기기종류' },
+  { field: 'note', label: '비고' },
+  { field: 'modelId', label: '모델ID' },
+  { field: 'purchaseYear', label: '도입연도' },
+  { field: 'location', label: '위치' },
+  { field: 'status', label: '상태' },
+];
+
+function detectDelimiter(text: string): ',' | '\t' {
+  const firstLine = text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] || '';
+  const tabCount = (firstLine.match(/\t/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  return tabCount > commaCount ? '\t' : ',';
+}
+
+function parseDelimitedTable(text: string): string[][] {
+  const cleaned = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const delimiter = detectDelimiter(cleaned);
+
+  const rows: string[][] = [];
+  let row: string[] = [];
   let current = '';
   let inQuotes = false;
 
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+      if (inQuotes && cleaned[i + 1] === '"') {
         current += '"';
         i++;
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(current.trim());
+    } else if (ch === delimiter && !inQuotes) {
+      row.push(current.trim());
+      current = '';
+    } else if (ch === '\n' && !inQuotes) {
+      row.push(current.trim());
+      rows.push(row);
+      row = [];
       current = '';
     } else {
       current += ch;
     }
   }
-  result.push(current.trim());
-  return result;
+
+  if (current.length > 0 || row.length > 0) {
+    row.push(current.trim());
+    rows.push(row);
+  }
+
+  return rows;
 }
 
 function parseIntOrNull(v: string): number | null {
@@ -137,9 +186,189 @@ function parseLegacyGradeClass(raw: string): { grade: number | null; classNum: n
   return { grade: null, classNum: null };
 }
 
+function mapRowToFieldIndices(rawHeaders: string[]): Partial<Record<HeaderField, number>> {
+  const normalizedHeaders = rawHeaders.map(normalizeHeader);
+  const result: Partial<Record<HeaderField, number>> = {};
+
+  (Object.keys(HEADER_ALIASES) as HeaderField[]).forEach((field) => {
+    const aliases = HEADER_ALIASES[field];
+    for (const alias of aliases) {
+      const idx = normalizedHeaders.indexOf(normalizeHeader(alias));
+      if (idx >= 0) {
+        result[field] = idx;
+        break;
+      }
+    }
+  });
+
+  return result;
+}
+
+/**
+ * 업로드된 기기종류(예: "Galaxy Tab S9 FE")를 DeviceModels 시트의 modelName/deviceType과 매칭
+ * - 동일 모델이 여러 연도로 존재하면 (1) 명시적 도입연도 일치 -> (2) 2025년형 우선 -> (3) 최신 도입연도 순으로 매칭
+ */
+export function matchDeviceModelRecord(
+  rawDeviceType: string,
+  deviceModels: DeviceModelRecord[],
+  explicitPurchaseYear?: number | null
+): DeviceModelRecord | null {
+  const target = normalizeModelLookup(rawDeviceType);
+  if (!target || !Array.isArray(deviceModels) || deviceModels.length === 0) {
+    return null;
+  }
+  const targetCompact = target.replace(/\s+/g, '');
+
+  const scored: { model: DeviceModelRecord; tier: number; isModelNameMatch: boolean }[] = [];
+
+  for (const model of deviceModels) {
+    const mName = normalizeModelLookup(model.modelName || '');
+    const mType = normalizeModelLookup(model.deviceType || '');
+
+    if (mName && mName === target) {
+      scored.push({ model, tier: 1, isModelNameMatch: true });
+      continue;
+    }
+    if (mType && mType === target) {
+      scored.push({ model, tier: 1, isModelNameMatch: false });
+      continue;
+    }
+    if (mName && mName.replace(/\s+/g, '') === targetCompact) {
+      scored.push({ model, tier: 2, isModelNameMatch: true });
+      continue;
+    }
+    if (mType && mType.replace(/\s+/g, '') === targetCompact) {
+      scored.push({ model, tier: 2, isModelNameMatch: false });
+      continue;
+    }
+  }
+
+  if (scored.length === 0) return null;
+
+  scored.sort((a, b) => {
+    // 1) 정확 매칭 티어 우선
+    if (a.tier !== b.tier) return a.tier - b.tier;
+
+    // 2) CSV에 명시된 도입연도가 있으면 해당 연도 우선
+    if (explicitPurchaseYear != null) {
+      const aMatch = a.model.purchaseYear === explicitPurchaseYear ? 1 : 0;
+      const bMatch = b.model.purchaseYear === explicitPurchaseYear ? 1 : 0;
+      if (aMatch !== bMatch) return bMatch - aMatch;
+    }
+
+    // 3) 동일 모델이 여러 개인 경우 2025년형 우선 매칭
+    const aIs2025 = a.model.purchaseYear === 2025 ? 1 : 0;
+    const bIs2025 = b.model.purchaseYear === 2025 ? 1 : 0;
+    if (aIs2025 !== bIs2025) return bIs2025 - aIs2025;
+
+    // 4) modelName 일치 우선
+    if (a.isModelNameMatch !== b.isModelNameMatch) {
+      return a.isModelNameMatch ? -1 : 1;
+    }
+
+    // 5) 최신 도입연도 우선
+    const yearA = a.model.purchaseYear ?? -1;
+    const yearB = b.model.purchaseYear ?? -1;
+    if (yearA !== yearB) return yearB - yearA;
+
+    return a.model.id.localeCompare(b.model.id);
+  });
+
+  return scored[0].model;
+}
+
+function readSheetCellText(sheet: XLSX.WorkSheet, r: number, c: number): string {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  const cell = sheet[addr];
+  if (!cell) return '';
+  if (cell.t === 's' && typeof cell.v === 'string') {
+    return cell.v.replace(/[\uFEFF\u00A0]/g, ' ').trim();
+  }
+  if (typeof cell.w === 'string' && cell.w.trim() !== '') {
+    return cell.w.replace(/[\uFEFF\u00A0]/g, ' ').trim();
+  }
+  if (cell.v === null || cell.v === undefined) return '';
+  return String(cell.v).replace(/[\uFEFF\u00A0]/g, ' ').trim();
+}
+
+/**
+ * 업로드된 CSV 또는 엑셀(.xlsx/.xls) 파일을 컬럼 밀림·앞자리 0 손실 없이 CSV 텍스트로 변환
+ */
+export async function readDeviceFileAsCsvText(
+  file: File
+): Promise<{ text: string; sheetName?: string }> {
+  const buffer = await file.arrayBuffer();
+  const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+
+  if (!isExcel) {
+    const utf8 = new TextDecoder('utf-8').decode(buffer);
+    if (utf8.includes('\uFFFD')) {
+      try {
+        return { text: new TextDecoder('euc-kr').decode(buffer) };
+      } catch {
+        return { text: utf8 };
+      }
+    }
+    return { text: utf8 };
+  }
+
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  if (!workbook.SheetNames.length) {
+    throw new Error('엑셀 파일에 시트가 없습니다.');
+  }
+
+  let bestSheetName = workbook.SheetNames[0];
+  let bestScore = -1;
+
+  for (const name of workbook.SheetNames) {
+    const sheet = workbook.Sheets[name];
+    if (!sheet || !sheet['!ref']) continue;
+    const range = XLSX.utils.decode_range(sheet['!ref']);
+    const searchEnd = Math.min(range.e.r, range.s.r + 9);
+    for (let r = range.s.r; r <= searchEnd; r++) {
+      const rowCells: string[] = [];
+      for (let c = range.s.c; c <= range.e.c; c++) {
+        rowCells.push(readSheetCellText(sheet, r, c));
+      }
+      const mapped = mapRowToFieldIndices(rowCells);
+      const score = Object.keys(mapped).length;
+      if (score > bestScore) {
+        bestScore = score;
+        bestSheetName = name;
+      }
+    }
+  }
+
+  const targetSheet = workbook.Sheets[bestSheetName];
+  if (!targetSheet || !targetSheet['!ref']) {
+    throw new Error('선택한 엑셀 시트에 데이터가 없습니다.');
+  }
+
+  const range = XLSX.utils.decode_range(targetSheet['!ref']);
+  const csvLines: string[] = [];
+
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    const rowCells: string[] = [];
+    let hasValue = false;
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const val = readSheetCellText(targetSheet, r, c);
+      if (val !== '') hasValue = true;
+      rowCells.push(val);
+    }
+    if (!hasValue) continue;
+    csvLines.push(rowCells.map(escapeCsvCell).join(','));
+  }
+
+  return {
+    text: csvLines.join('\n'),
+    sheetName: bestSheetName,
+  };
+}
+
 const COMPARE_FIELDS: { key: keyof DeviceRecord; label: string }[] = [
   { key: 'studentId', label: '학번' },
   { key: 'serial', label: '시리얼번호' },
+  { key: 'modelId', label: '모델ID' },
   { key: 'purchaseYear', label: '도입연도' },
   { key: 'deviceType', label: '기기종류' },
   { key: 'brand', label: '브랜드' },
@@ -158,92 +387,180 @@ const COMPARE_FIELDS: { key: keyof DeviceRecord; label: string }[] = [
 
 export function buildCsvDiff(
   csvText: string,
-  existingDevices: DeviceRecord[]
+  existingDevices: DeviceRecord[],
+  deviceModels: DeviceModelRecord[] = []
 ): CsvDiffReport {
-  const lines = csvText
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+  const allRows = parseDelimitedTable(csvText).filter((r) =>
+    r.some((cell) => cell.trim().length > 0)
+  );
 
   const parseErrors: string[] = [];
-  if (lines.length < 2) {
+  if (allRows.length < 2) {
     return {
       added: [],
       modified: [],
       missing: [],
       unchangedCount: 0,
       parseErrors: ['헤더 행과 최소 1개 이상의 데이터 행이 필요합니다.'],
+      unassignedCount: 0,
+      detectedColumns: [],
     };
   }
 
-  const normalizedHeaders = parseCsvLine(lines[0]).map(normalizeHeader);
+  // 첫 6행 내에서 헤더 행 자동 탐지 (기본적으로 0행 우선)
+  let headerRowIdx = 0;
+  let colMap = mapRowToFieldIndices(allRows[0]);
+  let bestScore = Object.keys(colMap).length;
 
-  const findIndex = (field: keyof typeof HEADER_ALIASES): number => {
-    const aliases = HEADER_ALIASES[field];
-    for (const alias of aliases) {
-      const i = normalizedHeaders.indexOf(normalizeHeader(alias));
-      if (i >= 0) return i;
+  const headerScanEnd = Math.min(allRows.length - 1, 5);
+  for (let r = 1; r <= headerScanEnd; r++) {
+    const candidate = mapRowToFieldIndices(allRows[r]);
+    const score = Object.keys(candidate).length;
+    if (score > bestScore && score >= 3) {
+      bestScore = score;
+      headerRowIdx = r;
+      colMap = candidate;
     }
-    return -1;
-  };
+  }
 
-  if (findIndex('deviceId') === -1) {
+  const rawHeaderRow = allRows[headerRowIdx];
+  const hasDeviceIdHeader = colMap.deviceId !== undefined;
+  const hasStudentIdHeader = colMap.studentId !== undefined;
+
+  if (!hasDeviceIdHeader && !hasStudentIdHeader) {
     return {
       added: [],
       modified: [],
       missing: [],
       unchangedCount: 0,
-      parseErrors: ['필수 컬럼 "관리번호"가 헤더에 없습니다.'],
+      parseErrors: ['필수 컬럼 "관리번호" 또는 "학번"이 헤더에 없습니다.'],
+      unassignedCount: 0,
+      detectedColumns: [],
     };
   }
+
+  const detectedColumns = HEADER_DISPLAY_ORDER.filter(
+    ({ field }) => colMap[field] !== undefined
+  ).map(({ field, label }) => ({
+    field: label,
+    header: rawHeaderRow[colMap[field] as number] || label,
+  }));
 
   const existingMap = new Map<string, DeviceRecord>(
     existingDevices.map((d) => [d.deviceId, d])
   );
   const incomingMap = new Map<string, DeviceRecord>();
+  let unassignedCount = 0;
 
-  for (let rowIdx = 1; rowIdx < lines.length; rowIdx++) {
-    const cols = parseCsvLine(lines[rowIdx]);
-    const getVal = (field: keyof typeof HEADER_ALIASES): string => {
-      const i = findIndex(field);
-      return i >= 0 && i < cols.length ? cols[i].trim() : '';
+  for (let rowIdx = headerRowIdx + 1; rowIdx < allRows.length; rowIdx++) {
+    const cols = allRows[rowIdx];
+    const hasCol = (field: HeaderField): boolean => colMap[field] !== undefined;
+    const getVal = (field: HeaderField): string => {
+      const i = colMap[field];
+      return i !== undefined && i < cols.length ? cols[i].trim() : '';
     };
-    const hasCol = (field: keyof typeof HEADER_ALIASES): boolean => findIndex(field) >= 0;
 
-    const deviceId = getVal('deviceId');
-    if (!deviceId) {
-      parseErrors.push(`${rowIdx + 1}행: 관리번호가 비어 있어 건너뛰었습니다.`);
+    const rawDeviceId = hasCol('deviceId') ? getVal('deviceId') : '';
+    const rawStudentId = hasCol('studentId') ? getVal('studentId') : '';
+    const rawStudentName = hasCol('studentName') ? getVal('studentName') : '';
+    const rawIp = hasCol('ip') ? getVal('ip') : '';
+    const rawSerial = hasCol('serial') ? getVal('serial') : '';
+    const rawEnroll = hasCol('enrollmentStatus') ? getVal('enrollmentStatus') : '';
+    const rawDeviceType = hasCol('deviceType') ? getVal('deviceType') : '';
+    const rawModelName = hasCol('modelName') ? getVal('modelName') : '';
+    const rawNote = hasCol('note') ? getVal('note') : '';
+
+    // 완전히 비어 있는 행은 무시
+    if (
+      !rawDeviceId &&
+      !rawStudentId &&
+      !rawStudentName &&
+      !rawIp &&
+      !rawSerial &&
+      !rawDeviceType &&
+      !rawNote
+    ) {
       continue;
     }
 
-    const prev = existingMap.get(deviceId);
-    const rawLoc = getVal('location') as DeviceLocation;
-    const rawStatus = getVal('status') as DeviceStatus;
-    const rawEnroll = getVal('enrollmentStatus');
-
-    const rawStudentId = hasCol('studentId') ? getVal('studentId') : '';
     const parsedSid = rawStudentId ? parseStudentId(rawStudentId) : null;
-
     const legacyGradeClass =
       !parsedSid?.grade && hasCol('gradeClass')
         ? parseLegacyGradeClass(getVal('gradeClass'))
         : { grade: null, classNum: null };
 
-    const grade =
+    // 학번 기반 임시 고유키 생성 전, 학년/반/번호 추출
+    const preliminaryGrade =
       parsedSid?.grade ??
       legacyGradeClass.grade ??
-      (hasCol('grade') ? parseIntOrNull(getVal('grade')) : prev?.grade ?? null);
+      (hasCol('grade') ? parseIntOrNull(getVal('grade')) : null);
 
-    const classNum =
+    const preliminaryClassNum =
       parsedSid?.classNum ??
       legacyGradeClass.classNum ??
-      (hasCol('classNum') ? parseIntOrNull(getVal('classNum')) : prev?.classNum ?? null);
+      (hasCol('classNum') ? parseIntOrNull(getVal('classNum')) : null);
 
-    const studentNo =
+    const preliminaryStudentNo =
       parsedSid?.studentNo ??
-      (hasCol('studentNo') ? parseIntOrNull(getVal('studentNo')) : prev?.studentNo ?? null);
+      (hasCol('studentNo') ? parseIntOrNull(getVal('studentNo')) : null);
+
+    const preliminaryAutoSid =
+      preliminaryGrade && preliminaryClassNum && preliminaryStudentNo
+        ? `${preliminaryGrade}${String(preliminaryClassNum).padStart(2, '0')}${String(
+            preliminaryStudentNo
+          ).padStart(2, '0')}`
+        : '';
+
+    const resolvedStudentIdForKey =
+      parsedSid?.studentId || rawStudentId || preliminaryAutoSid;
+
+    const isUnassignedRow = !rawDeviceId;
+    let deviceId = rawDeviceId;
+
+    if (isUnassignedRow) {
+      if (!resolvedStudentIdForKey && !rawStudentName) {
+        parseErrors.push(
+          `${rowIdx + 1}행: 관리번호와 학번·이름이 모두 비어 있어 건너뛰었습니다.`
+        );
+        continue;
+      }
+
+      const keySeed =
+        resolvedStudentIdForKey ||
+        rawStudentName.replace(/\s+/g, '') ||
+        `ROW${rowIdx + 1}`;
+      const baseTempId = `UNASSIGNED-${keySeed}`;
+      let candidate = baseTempId;
+      let suffix = 2;
+
+      const hasCollision = (id: string): boolean => {
+        if (incomingMap.has(id)) return true;
+        const existingRec = existingMap.get(id);
+        if (!existingRec) return false;
+        // 동일 학생의 기존 미배정 레코드라면 정상 업데이트/매칭 대상으로 허용
+        const existingSid = getDisplayStudentId(existingRec);
+        if (resolvedStudentIdForKey && existingSid && existingSid !== resolvedStudentIdForKey) {
+          return true;
+        }
+        return false;
+      };
+
+      while (hasCollision(candidate)) {
+        candidate = `${baseTempId}-${suffix}`;
+        suffix += 1;
+      }
+
+      deviceId = candidate;
+      unassignedCount += 1;
+    }
+
+    const prev = existingMap.get(deviceId);
+    const rawLoc = (hasCol('location') ? getVal('location') : '') as DeviceLocation;
+    const rawStatus = (hasCol('status') ? getVal('status') : '') as DeviceStatus;
+
+    const grade = preliminaryGrade ?? prev?.grade ?? null;
+    const classNum = preliminaryClassNum ?? prev?.classNum ?? null;
+    const studentNo = preliminaryStudentNo ?? prev?.studentNo ?? null;
 
     const autoStudentId =
       grade && classNum && studentNo
@@ -251,56 +568,112 @@ export function buildCsvDiff(
         : '';
 
     const studentId = hasCol('studentId')
-      ? parsedSid?.studentId || rawStudentId || prev?.studentId || autoStudentId
+      ? parsedSid?.studentId || rawStudentId || autoStudentId || prev?.studentId || ''
       : prev?.studentId || autoStudentId;
 
-    const resolvedDeviceType = hasCol('deviceType')
-      ? getVal('deviceType') || prev?.deviceType || prev?.deviceModel || ''
+    const rawResolvedType = hasCol('deviceType')
+      ? rawDeviceType
       : hasCol('modelName')
-      ? getVal('modelName') || prev?.deviceType || prev?.deviceModel || ''
-      : prev?.deviceType || prev?.deviceModel || '태블릿';
+      ? rawModelName
+      : prev?.deviceType || prev?.deviceModel || '';
+
+    const explicitModelId = hasCol('modelId') ? getVal('modelId') : '';
+    const explicitPurchaseYear = hasCol('purchaseYear')
+      ? parseIntOrNull(getVal('purchaseYear'))
+      : null;
+
+    const explicitModelById = explicitModelId
+      ? deviceModels.find((m) => m.id === explicitModelId) ?? null
+      : null;
+
+    const matchedModel =
+      explicitModelById ??
+      matchDeviceModelRecord(
+        rawResolvedType || rawModelName,
+        deviceModels,
+        explicitPurchaseYear
+      );
+
+    const sanitizedType = /^(19|20)\d{2}$/.test(rawResolvedType.trim())
+      ? matchedModel?.modelName || matchedModel?.deviceType || ''
+      : rawResolvedType;
+    const resolvedDeviceType = sanitizedType || matchedModel?.modelName || '';
+
+    const modelId = explicitModelId || matchedModel?.id || prev?.modelId || '';
+    const purchaseYear =
+      explicitPurchaseYear ??
+      matchedModel?.purchaseYear ??
+      prev?.purchaseYear ??
+      null;
+
+    const brand = hasCol('brand')
+      ? getVal('brand')
+      : matchedModel?.brand || prev?.brand || '';
+
+    const manufacturer = hasCol('manufacturer')
+      ? getVal('manufacturer')
+      : matchedModel?.manufacturer || prev?.manufacturer || '';
+
+    const modelName = hasCol('modelName')
+      ? rawModelName || matchedModel?.modelName || resolvedDeviceType
+      : matchedModel?.modelName || prev?.modelName || resolvedDeviceType;
+
+    // IP / 시리얼번호: 컬럼이 존재하면 빈 값도 '' 그대로 보존 (덮어쓰기·누락 오인 방지)
+    const ip = hasCol('ip') ? rawIp : isUnassignedRow ? '' : prev?.ip || '';
+    const serial = hasCol('serial') ? rawSerial : isUnassignedRow ? '' : prev?.serial || '';
+
+    // 재학여부: 엑셀 원문(○/X/재학 등) 그대로 보존, 전입생 행에서 비어 있으면 '재학' 기본 적용
+    const enrollmentStatus = hasCol('enrollmentStatus')
+      ? rawEnroll || (isUnassignedRow ? '재학' : '')
+      : prev?.enrollmentStatus || (isUnassignedRow ? '재학' : '');
+
+    // 전입생(관리번호 없음): location='교실', status='미배정' 기본 지정
+    const location: DeviceLocation = VALID_LOCATIONS.includes(rawLoc)
+      ? rawLoc
+      : isUnassignedRow
+      ? '교실'
+      : prev?.location || '교실';
+
+    const status: DeviceStatus = VALID_STATUSES.includes(rawStatus)
+      ? rawStatus
+      : isUnassignedRow
+      ? '미배정'
+      : prev?.status || '정상';
 
     const record: DeviceRecord = {
       deviceId,
-      serial: hasCol('serial') ? getVal('serial') || prev?.serial || '' : prev?.serial || '',
-      modelId: hasCol('modelId') ? getVal('modelId') : prev?.modelId || '',
-      purchaseYear: hasCol('purchaseYear')
-        ? parseIntOrNull(getVal('purchaseYear'))
-        : prev?.purchaseYear ?? null,
+      serial,
+      modelId,
+      purchaseYear,
       deviceType: resolvedDeviceType,
       deviceModel: resolvedDeviceType,
       model: resolvedDeviceType,
-      brand: hasCol('brand') ? getVal('brand') : prev?.brand || '',
-      manufacturer: hasCol('manufacturer') ? getVal('manufacturer') : prev?.manufacturer || '',
-      modelName: hasCol('modelName') ? getVal('modelName') || resolvedDeviceType : prev?.modelName || resolvedDeviceType,
-      location: VALID_LOCATIONS.includes(rawLoc)
-        ? rawLoc
-        : prev?.location || '교실',
+      brand,
+      manufacturer,
+      modelName,
+      location,
       grade,
       classNum,
       studentNo,
       studentId,
-      studentName: hasCol('studentName')
-        ? getVal('studentName')
-        : prev?.studentName || '',
-      enrollmentStatus: rawEnroll
-        ? rawEnroll.toUpperCase() === 'O'
-          ? 'O'
-          : rawEnroll.toUpperCase() === 'X'
-          ? 'X'
-          : rawEnroll
-        : prev?.enrollmentStatus || (grade ? '재학' : ''),
-      ip: hasCol('ip') ? getVal('ip') : prev?.ip || '',
-      status: VALID_STATUSES.includes(rawStatus)
-        ? rawStatus
-        : prev?.status || '정상',
-      components: prev?.components ?? {
-        pen: true,
-        case: true,
-        charger: true,
-        handedOut: true,
-      },
-      note: hasCol('note') ? getVal('note') : prev?.note || '',
+      studentName: hasCol('studentName') ? rawStudentName : prev?.studentName || '',
+      enrollmentStatus,
+      ip,
+      status,
+      components: isUnassignedRow
+        ? {
+            pen: true,
+            case: true,
+            charger: true,
+            handedOut: false,
+          }
+        : prev?.components ?? {
+            pen: true,
+            case: true,
+            charger: true,
+            handedOut: true,
+          },
+      note: hasCol('note') ? rawNote : prev?.note || '',
     };
 
     incomingMap.set(deviceId, record);
@@ -344,14 +717,21 @@ export function buildCsvDiff(
     }
   }
 
-  return { added, modified, missing, unchangedCount, parseErrors };
+  return {
+    added,
+    modified,
+    missing,
+    unchangedCount,
+    parseErrors,
+    unassignedCount,
+    detectedColumns,
+  };
 }
 
 export const SAMPLE_CSV_TEMPLATE = `${STANDARD_CSV_HEADER_LINE}
-10203,정하윤,10.101.12.13,DB-102-03,SMG-2026-10203,재학,웨일북,누락 IP 보완 반영
-30101,강민재,10.101.31.11,DB-301-01,SMG-2024-30101,재학,갤럭시탭,중복 IP 해소 완료
-30103,윤서연,10.101.31.13,DB-301-03,SMG-2024-30103,재학,갤럭시탭,형식 오류 IP 수정
-10105,한지우,10.101.11.15,DB-101-05,SMG-2026-10105,재학,웨일북,전입생 신규 배정`;
+20101,김서준,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,스마트소프트웨어과
+20102,이민서,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,스마트소프트웨어과
+20621,박전입,,,,○,Galaxy Tab S9 FE,전입생 (기기 미배정)`;
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = value == null ? '' : String(value);
@@ -381,14 +761,18 @@ export function buildDevicesCsvContent(
   const sorted = preserveOrder ? [...devices] : [...devices].sort(compareByStudentIdName);
   const rows = sorted.map((d) => {
     const studentId = getDisplayStudentId(d);
+    const exportDeviceId =
+      isUnassignedDeviceId(d.deviceId) && studentId ? '' : d.deviceId || '';
+    const rawType = String(d.deviceType || d.modelName || '').trim();
+    const safeType = /^(19|20)\d{2}$/.test(rawType) ? '' : rawType;
     return [
       studentId,
       d.studentName || '',
       d.ip || '',
-      d.deviceId || '',
+      exportDeviceId,
       d.serial || '',
       d.enrollmentStatus || '',
-      d.deviceModel || d.deviceType || d.model || d.modelName || '',
+      safeType,
       d.note || '',
     ]
       .map(escapeCsvCell)

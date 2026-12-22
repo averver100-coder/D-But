@@ -1,6 +1,10 @@
 import * as XLSX from 'xlsx';
 import { DeviceRecord } from '../types';
-import { compareByStudentIdName, getDisplayStudentId } from './gradeClassSort';
+import {
+  compareByStudentIdName,
+  getDisplayStudentId,
+  isUnassignedDeviceId,
+} from './gradeClassSort';
 
 const EXCEL_HEADERS = [
   '학번',
@@ -38,15 +42,14 @@ function getKstCompactDate(date = new Date()): string {
 }
 
 function getDeviceModelText(d: DeviceRecord): string {
-  const raw = d as DeviceRecord & Record<string, unknown>;
-  const val =
-    d.deviceModel ||
-    d.deviceType ||
-    d.model ||
-    d.modelName ||
-    (typeof raw['기기종류'] === 'string' ? raw['기기종류'] : '') ||
-    '';
-  return String(val).trim();
+  const candidates = [d.deviceType, d.modelName];
+  for (const candidate of candidates) {
+    const text = String(candidate ?? '').trim();
+    if (text && !/^(19|20)\d{2}$/.test(text)) {
+      return text;
+    }
+  }
+  return '';
 }
 
 export function downloadDevicesExcel(
@@ -58,16 +61,21 @@ export function downloadDevicesExcel(
 
   const aoa: string[][] = [
     [...EXCEL_HEADERS],
-    ...sorted.map((d) => [
-      String(getDisplayStudentId(d) || ''),
-      String(d.studentName || ''),
-      String(d.ip || ''),
-      String(d.deviceId || ''),
-      String(d.serial || ''),
-      String(d.enrollmentStatus || ''),
-      getDeviceModelText(d),
-      String(d.note || ''),
-    ]),
+    ...sorted.map((d) => {
+      const sid = getDisplayStudentId(d) || '';
+      const exportDeviceId =
+        isUnassignedDeviceId(d.deviceId) && sid ? '' : String(d.deviceId || '');
+      return [
+        String(sid),
+        String(d.studentName || ''),
+        String(d.ip || ''),
+        exportDeviceId,
+        String(d.serial || ''),
+        String(d.enrollmentStatus || ''),
+        getDeviceModelText(d),
+        String(d.note || ''),
+      ];
+    }),
   ];
 
   const worksheet = XLSX.utils.aoa_to_sheet(aoa);

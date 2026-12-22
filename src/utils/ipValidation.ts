@@ -4,6 +4,7 @@ import {
   DistributionMode,
   IpAnomaly,
 } from '../types';
+import { isUnassignedDeviceId } from './gradeClassSort';
 
 const IPV4_REGEX = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -84,7 +85,8 @@ export function detectFleetIpAnomalies(
     const cleanIp = d.ip.trim();
 
     if (!cleanIp) {
-      if (d.location === '교실') {
+      const isUnassigned = d.status === '미배정' || isUnassignedDeviceId(d.deviceId);
+      if (d.location === '교실' && !isUnassigned) {
         anomalies.push({
           type: 'MISSING',
           label: 'IP 미설정',

@@ -1,5 +1,5 @@
 import { createInitialMockState, MockDatabaseState } from '../data/mockData';
-import { compareGradeClass, parseStudentId } from '../utils/gradeClassSort';
+import { compareGradeClass, isUnassignedDeviceId, parseStudentId } from '../utils/gradeClassSort';
 import {
   AppDataSnapshot,
   AuthSession,
@@ -337,28 +337,100 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   let rawStatus = String(pick('status', '상태', '기기상태')).trim();
 
   const validLocations: DeviceLocation[] = ['교실', '보관', '수리'];
-  const validStatuses: DeviceStatus[] = ['정상', '고장', '분실', '수리중'];
+  const validStatuses: DeviceStatus[] = ['정상', '고장', '분실', '수리중', '미배정'];
 
-  // 구버전 시트 3열 밀림(ip에 5자리 학번, note에 IPv4) 자동 복구
-  const isLegacyShifted = /^\d{5}$/.test(rawIp) && isValidIpv4(rawNote);
+  const isYearText = (v: string): boolean => /^(19|20)\d{2}$/.test(v.trim());
+  const rawPurchaseYearText = String(pick('purchaseYear', '도입연도', '도입년도')).trim();
+  let recoveredPurchaseYear: number | null = isYearText(rawPurchaseYearText)
+    ? Number(rawPurchaseYearText)
+    : null;
+
+  // 구버전 시트 3열 밀림(ip에 5자리 학번, note에 IPv4 또는 학번=grade/이름=classNum/재학여부=studentNo) 자동 복구
+  const isFiveDigitSidInIp = /^\d{5}$/.test(rawIp);
+  const matchesShiftedGradeClassNo =
+    isFiveDigitSidInIp &&
+    /^\d$/.test(rawSid) &&
+    /^\d{1,2}$/.test(rawStudentName) &&
+    /^\d{1,2}$/.test(rawEnroll) &&
+    Number(rawSid) === Number(rawIp.slice(0, 1)) &&
+    Number(rawStudentName) === Number(rawIp.slice(1, 3)) &&
+    Number(rawEnroll) === Number(rawIp.slice(3, 5));
+
+  const isLegacyShifted =
+    isFiveDigitSidInIp && (isValidIpv4(rawNote) || matchesShiftedGradeClassNo);
+
   if (isLegacyShifted) {
+    const shiftedModelCol = String(pick('classNum', '반')).trim();
+    const shiftedLocCol = String(pick('studentNo', '번호')).trim();
+
     rawSid = rawIp;
-    rawIp = rawNote;
+    rawIp = isValidIpv4(rawNote) ? rawNote : '';
     if (rawStatus && !validStatuses.includes(rawStatus as DeviceStatus)) {
       rawStudentName = rawStatus;
+    } else if (/^\d{1,2}$/.test(rawStudentName)) {
+      rawStudentName = '';
     }
-    if (rawLocation && !validLocations.includes(rawLocation as DeviceLocation) && !rawDeviceType) {
-      rawDeviceType = rawLocation;
+
+    // 19열 밀림 시 D열(deviceType)에 연도(2025), E열(purchaseYear)에 기기종류가 들어간 경우 복구
+    if (isYearText(rawDeviceType)) {
+      if (recoveredPurchaseYear == null) {
+        recoveredPurchaseYear = Number(rawDeviceType);
+      }
+      rawDeviceType =
+        rawPurchaseYearText && !isYearText(rawPurchaseYearText) && Number.isNaN(Number(rawPurchaseYearText))
+          ? rawPurchaseYearText
+          : shiftedModelCol && !isYearText(shiftedModelCol) && Number.isNaN(Number(shiftedModelCol))
+          ? shiftedModelCol
+          : '';
+    } else if (!rawDeviceType) {
+      if (rawPurchaseYearText && !isYearText(rawPurchaseYearText) && Number.isNaN(Number(rawPurchaseYearText))) {
+        rawDeviceType = rawPurchaseYearText;
+      } else if (rawLocation && !validLocations.includes(rawLocation as DeviceLocation)) {
+        rawDeviceType = rawLocation;
+      }
     }
+
     const rawCompCandidate = obj.components ?? obj['구성품'];
-    if (typeof rawCompCandidate === 'string' && rawCompCandidate.trim() && !rawCompCandidate.trim().startsWith('{')) {
+    if (
+      typeof rawCompCandidate === 'string' &&
+      rawCompCandidate.trim() &&
+      !rawCompCandidate.trim().startsWith('{')
+    ) {
       rawEnroll = normalizeEnrollmentValue(rawCompCandidate);
     } else if (/^\d+$/.test(rawEnroll)) {
       rawEnroll = '';
     }
-    rawLocation = '교실';
-    rawStatus = '정상';
+
+    rawLocation = validLocations.includes(shiftedLocCol as DeviceLocation)
+      ? shiftedLocCol
+      : '교실';
+    rawStatus = isUnassignedDeviceId(rawDeviceId) ? '미배정' : '정상';
     rawNote = '';
+  }
+
+  // 비-레거시 행에서도 deviceType에 도입연도(예: '2025')가 잘못 들어간 경우 절대 기기종류로 노출하지 않고 복구
+  if (isYearText(rawDeviceType)) {
+    if (recoveredPurchaseYear == null) {
+      recoveredPurchaseYear = Number(rawDeviceType);
+    }
+    if (
+      rawPurchaseYearText &&
+      !isYearText(rawPurchaseYearText) &&
+      Number.isNaN(Number(rawPurchaseYearText))
+    ) {
+      rawDeviceType = rawPurchaseYearText;
+    } else if (rawModelName && !isYearText(rawModelName)) {
+      rawDeviceType = rawModelName;
+    } else {
+      rawDeviceType = '';
+    }
+  } else if (
+    !rawDeviceType &&
+    rawPurchaseYearText &&
+    !isYearText(rawPurchaseYearText) &&
+    Number.isNaN(Number(rawPurchaseYearText))
+  ) {
+    rawDeviceType = rawPurchaseYearText;
   }
 
   const parsedSid = parseStudentId(rawSid);
@@ -383,13 +455,15 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
 
   const status: DeviceStatus = validStatuses.includes(rawStatus as DeviceStatus)
     ? (rawStatus as DeviceStatus)
+    : isUnassignedDeviceId(rawDeviceId)
+    ? '미배정'
     : '정상';
 
   let components: DeviceComponents = {
     pen: true,
     case: true,
     charger: true,
-    handedOut: true,
+    handedOut: !isUnassignedDeviceId(rawDeviceId),
   };
   const rawComp = obj.components ?? obj['구성품'];
   if (rawComp && typeof rawComp === 'object') {
@@ -414,19 +488,21 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     }
   }
 
-  const resolvedDeviceType = rawDeviceType || rawModelName;
+  const safeModelName = isYearText(rawModelName) ? '' : rawModelName;
+  const resolvedDeviceType = rawDeviceType || safeModelName;
+  const purchaseYear = recoveredPurchaseYear ?? toNullableInt(rawPurchaseYearText);
 
   return {
     deviceId: rawDeviceId,
     serial: rawSerial,
     modelId: String(pick('modelId', '모델ID')).trim(),
-    purchaseYear: toNullableInt(pick('purchaseYear', '도입연도', '도입년도')),
+    purchaseYear,
     deviceType: resolvedDeviceType,
     deviceModel: resolvedDeviceType,
     model: resolvedDeviceType,
     brand: String(pick('brand', '브랜드')).trim(),
     manufacturer: String(pick('manufacturer', '제조사')).trim(),
-    modelName: rawModelName || resolvedDeviceType,
+    modelName: safeModelName || resolvedDeviceType,
     location,
     grade,
     classNum,
@@ -443,7 +519,32 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
 
 function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
   const users = Array.isArray(raw.users) ? raw.users.map(normalizeUserRecord) : [];
-  const devices = Array.isArray(raw.devices) ? raw.devices.map(normalizeDeviceRecord) : [];
+  const rawModels = Array.isArray(raw.deviceModels) ? raw.deviceModels : [];
+  const modelById = new Map<string, DeviceModelRecord>(
+    rawModels.map((m) => [String(m.id || '').trim(), m])
+  );
+  const devices = Array.isArray(raw.devices)
+    ? raw.devices.map((rawDevice) => {
+        const d = normalizeDeviceRecord(rawDevice);
+        if (d.modelId) {
+          const linked = modelById.get(d.modelId);
+          if (linked) {
+            const nextType = d.deviceType || linked.modelName || linked.deviceType || '';
+            return {
+              ...d,
+              deviceType: nextType,
+              deviceModel: nextType,
+              model: nextType,
+              modelName: d.modelName || linked.modelName || nextType,
+              purchaseYear: d.purchaseYear ?? linked.purchaseYear ?? null,
+              brand: d.brand || linked.brand || '',
+              manufacturer: d.manufacturer || linked.manufacturer || '',
+            };
+          }
+        }
+        return d;
+      })
+    : [];
   const config: ConfigMap = {
     dataVersion: raw.config?.dataVersion ?? raw.dataVersion ?? '',
     BACKUP_FOLDER_ID: raw.config?.BACKUP_FOLDER_ID ?? '',
@@ -1645,11 +1746,58 @@ export const gasApi = {
 
   /**
    * 관리자: 안전한 CSV Diff 확정 반영 (신규/변경만 병합, 누락 기기 자동 삭제 안 함)
+   * - 일반 학생·전입생 모두 동일한 key-value 객체 구조로 직렬화하여 열 밀림 방지
    */
   async applyCsvDiff(
     session: AuthSession,
     params: { added: DeviceRecord[]; modified: DeviceRecord[] }
   ): Promise<AppDataSnapshot> {
+    const sanitizeForSheet = (d: DeviceRecord) => {
+      const isUnassigned = isUnassignedDeviceId(d.deviceId) || d.status === '미배정';
+      const parsed = parseStudentId(d.studentId);
+      const grade = d.grade ?? parsed.grade ?? null;
+      const classNum = d.classNum ?? parsed.classNum ?? null;
+      const studentNo = d.studentNo ?? parsed.studentNo ?? null;
+      const studentId =
+        String(d.studentId || '').trim() ||
+        (grade && classNum && studentNo
+          ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
+          : '');
+      const rawType = String(d.deviceType || d.modelName || '').trim();
+      const safeDeviceType = /^(19|20)\d{2}$/.test(rawType) ? '' : rawType;
+      const safeModelName = /^(19|20)\d{2}$/.test(String(d.modelName || '').trim())
+        ? safeDeviceType
+        : String(d.modelName || safeDeviceType).trim();
+
+      return {
+        deviceId: String(d.deviceId || '').trim(),
+        serial: String(d.serial || '').trim(),
+        modelId: String(d.modelId || '').trim(),
+        purchaseYear: d.purchaseYear ?? '',
+        deviceType: safeDeviceType,
+        brand: String(d.brand || '').trim(),
+        manufacturer: String(d.manufacturer || '').trim(),
+        modelName: safeModelName,
+        location: d.location || '교실',
+        grade: grade ?? '',
+        classNum: classNum ?? '',
+        studentNo: studentNo ?? '',
+        studentId,
+        studentName: String(d.studentName || '').trim(),
+        enrollmentStatus:
+          String(d.enrollmentStatus || '').trim() || (isUnassigned ? '재학' : ''),
+        ip: String(d.ip || '').trim(),
+        status: d.status || (isUnassigned ? '미배정' : '정상'),
+        components: {
+          pen: d.components?.pen !== false,
+          case: d.components?.case !== false,
+          charger: d.components?.charger !== false,
+          handedOut: isUnassigned ? false : d.components?.handedOut !== false,
+        },
+        note: String(d.note || '').trim(),
+      };
+    };
+
     if (!GAS_API_URL) {
       for (const mod of params.modified) {
         const idx = mockDb.devices.findIndex((d) => d.deviceId === mod.deviceId);
@@ -1675,7 +1823,8 @@ export const gasApi = {
         action: 'applyCsvDiff',
         actor: session.name,
         role: session.role,
-        ...params,
+        added: params.added.map(sanitizeForSheet),
+        modified: params.modified.map(sanitizeForSheet),
       },
       { timeoutMs: 60_000 }
     );

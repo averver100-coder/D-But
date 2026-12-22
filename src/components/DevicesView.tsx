@@ -30,6 +30,7 @@ import {
   compareByStudentIdName,
   compareGradeClass,
   getDisplayStudentId,
+  isUnassignedDeviceId,
   parseStudentId,
 } from '../utils/gradeClassSort';
 import { matchKoreanName } from '../utils/koreanChosung';
@@ -137,16 +138,22 @@ function matchIpQuery(ip: string | null | undefined, rawQuery: string): boolean 
   return normalizedIp.includes(normalizedQuery);
 }
 
+function isPurchaseYearLike(val: string, purchaseYear?: number | null): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (purchaseYear != null && trimmed === String(purchaseYear)) return true;
+  return /^(19|20)\d{2}$/.test(trimmed);
+}
+
 function getDisplayDeviceType(d: DeviceRecord): string {
-  const raw = d as DeviceRecord & Record<string, unknown>;
-  const value =
-    d.deviceModel ||
-    d.deviceType ||
-    d.model ||
-    d.modelName ||
-    (typeof raw['기기종류'] === 'string' ? raw['기기종류'] : '') ||
-    '';
-  return String(value).trim();
+  const candidates = [d.deviceType, d.modelName];
+  for (const candidate of candidates) {
+    const text = String(candidate ?? '').trim();
+    if (text && !isPurchaseYearLike(text, d.purchaseYear)) {
+      return text;
+    }
+  }
+  return '';
 }
 
 interface DevicesViewProps {
@@ -279,7 +286,7 @@ export function DevicesView({
       all: devices.length,
       'ip-warning': devices.filter((d) => anomalyMap.has(d.deviceId)).length,
       faulty: devices.filter(
-        (d) => d.status !== '정상' || d.location === '수리'
+        (d) => (d.status !== '정상' && d.status !== '미배정') || d.location === '수리'
       ).length,
       spare: spareCount,
     }),
@@ -309,7 +316,11 @@ export function DevicesView({
       .filter((d) => {
         const displayType = getDisplayDeviceType(d);
         if (filter === 'ip-warning' && !anomalyMap.has(d.deviceId)) return false;
-        if (filter === 'faulty' && d.status === '정상' && d.location !== '수리')
+        if (
+          filter === 'faulty' &&
+          (d.status === '정상' || d.status === '미배정') &&
+          d.location !== '수리'
+        )
           return false;
         if (filter === 'spare' && d.location !== '보관') return false;
         if (gradeFilter !== 'ALL' && resolveDeviceGrade(d) !== gradeFilter)
@@ -1050,8 +1061,10 @@ export function DevicesView({
           const enrollRank = getEnrollmentRank(d.enrollmentStatus);
           const isEnrolledActive = enrollRank === 1;
           const inactiveStudent = enrollRank === 0;
-          const displaySid = getDisplayStudentId(d) || '-';
+          const displaySid = String(d.studentId || '').trim() || getDisplayStudentId(d) || '-';
           const displayDeviceModel = getDisplayDeviceType(d) || '-';
+          const isUnassigned = isUnassignedDeviceId(d.deviceId) || d.status === '미배정';
+          const isFaultyRow = d.status !== '정상' && d.status !== '미배정';
 
           return (
             <tr
@@ -1059,7 +1072,7 @@ export function DevicesView({
               className={
                 anomalies?.length || inactiveStudent
                   ? 'bg-red-50/25 hover:bg-red-50/40'
-                  : d.status !== '정상'
+                  : isFaultyRow
                   ? 'bg-amber-50/25 hover:bg-amber-50/40'
                   : 'hover:bg-slate-50/70'
               }
@@ -1079,10 +1092,14 @@ export function DevicesView({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`font-mono text-xs font-semibold tabular-nums ${
-                      anomalies?.length ? 'text-red-700' : 'text-slate-900'
+                      anomalies?.length
+                        ? 'text-red-700'
+                        : !d.ip
+                        ? 'text-slate-400'
+                        : 'text-slate-900'
                     }`}
                   >
-                    {d.ip || '(미설정)'}
+                    {d.ip || '-'}
                   </span>
                   <IpWarningBadges anomalies={anomalies} />
                 </div>
@@ -1093,9 +1110,14 @@ export function DevicesView({
                 <button
                   type="button"
                   onClick={() => onOpenDetail(d)}
-                  className="font-mono text-xs font-semibold text-slate-900 underline-offset-2 hover:text-blue-700 hover:underline"
+                  title={isUnassignedDeviceId(d.deviceId) ? `임시 관리키: ${d.deviceId}` : undefined}
+                  className={
+                    isUnassignedDeviceId(d.deviceId)
+                      ? 'inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600 hover:bg-slate-200 hover:text-slate-900'
+                      : 'font-mono text-xs font-semibold text-slate-900 underline-offset-2 hover:text-blue-700 hover:underline'
+                  }
                 >
-                  {d.deviceId}
+                  {isUnassignedDeviceId(d.deviceId) ? '미배정' : d.deviceId}
                 </button>
               </td>
 
@@ -1133,20 +1155,26 @@ export function DevicesView({
               {/* 8. 비고 */}
               <td className="px-3.5 py-3 text-left align-middle text-xs text-slate-600">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {d.status !== '정상' && (
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
-                        d.status === '수리중'
-                          ? 'border-amber-200 bg-amber-50 text-amber-800'
-                          : 'border-red-200 bg-red-50 text-red-700'
-                      }`}
-                    >
-                      <Wrench className="h-3 w-3" />
-                      {d.status}
+                  {d.status === '미배정' ? (
+                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                      미배정
                     </span>
+                  ) : (
+                    d.status !== '정상' && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                          d.status === '수리중'
+                            ? 'border-amber-200 bg-amber-50 text-amber-800'
+                            : 'border-red-200 bg-red-50 text-red-700'
+                        }`}
+                      >
+                        <Wrench className="h-3 w-3" />
+                        {d.status}
+                      </span>
+                    )
                   )}
                   <span className="max-w-[200px] truncate" title={d.note || undefined}>
-                    {d.note || (d.status === '정상' ? '-' : '')}
+                    {d.note || '-'}
                   </span>
                 </div>
               </td>
