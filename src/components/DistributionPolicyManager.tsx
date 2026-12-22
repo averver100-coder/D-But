@@ -144,6 +144,8 @@ export function DistributionPolicyManager({
         distributionMode: draftMode,
         classSettings: draftRows,
       });
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setSaving(false);
     }

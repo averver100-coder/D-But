@@ -1,5 +1,6 @@
 import { createInitialMockState, MockDatabaseState } from '../data/mockData';
 import { compareGradeClass, isUnassignedDeviceId, parseStudentId } from '../utils/gradeClassSort';
+import { normalizeComponents } from '../utils/deviceComponents';
 import {
   AppDataSnapshot,
   AuthSession,
@@ -31,6 +32,12 @@ const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
 const SNAPSHOT_CACHE_KEY = 'dibeoton_snapshot_cache_v5';
 
 export const isLiveGasConnected = Boolean(GAS_API_URL);
+
+function buildGasActionUrl(action: string, bustCache = false): string {
+  const sep = GAS_API_URL.includes('?') ? '&' : '?';
+  const base = `${GAS_API_URL}${sep}action=${encodeURIComponent(action)}`;
+  return bustCache ? `${base}&_t=${Date.now()}` : base;
+}
 
 let onAuthFailureHandler: ((reason: string) => void) | null = null;
 
@@ -124,7 +131,7 @@ function cloneSnapshotFromMock(): AppDataSnapshot {
     students: (mockDb.students ?? []).map((s) => ({ ...s })),
     deviceModels: (mockDb.deviceModels ?? []).map((m) => ({
       ...m,
-      defaultComponents: [...(m.defaultComponents ?? [])],
+      defaultComponents: normalizeComponents(m.defaultComponents),
     })),
     chargers: (mockDb.chargers ?? []).map((c) => ({ ...c })),
     classSettings: Array.isArray(mockDb.classSettings)
@@ -306,6 +313,9 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
 
   let rawSid = String(pick('studentId', '학번', '학생번호')).trim();
   let rawStudentName = String(pick('studentName', 'name', '이름', '학생명', '성명')).trim();
+  const rawEmail = String(
+    pick('email', 'studentEmail', '이메일', '이메일주소', '학생이메일', '메일')
+  ).trim();
   let rawIp = String(pick('ip', 'IP', '무선IP', 'IP주소')).trim();
   const rawDeviceId = String(pick('deviceId', 'assetId', '관리번호', '기기관리번호')).trim();
   const rawSerial = String(pick('serial', 'serialNumber', '시리얼번호', '시리얼', 'S/N', 'SN')).trim();
@@ -336,8 +346,11 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   let rawLocation = String(pick('location', '위치', '배치위치')).trim();
   let rawStatus = String(pick('status', '상태', '기기상태')).trim();
 
-  const validLocations: DeviceLocation[] = ['교실', '보관', '수리'];
-  const validStatuses: DeviceStatus[] = ['정상', '고장', '분실', '수리중', '미배정'];
+  const validLocations: DeviceLocation[] = ['교실', '보관', '수리', '특별실', '기타'];
+  const validStatuses: DeviceStatus[] = ['정상', '예비 보관', '고장', '분실', '수리중', '미배정'];
+  if (rawLocation === '예비 보관' || rawLocation === '예비보관') {
+    rawLocation = '보관';
+  }
 
   const isYearText = (v: string): boolean => /^(19|20)\d{2}$/.test(v.trim());
   const rawPurchaseYearText = String(pick('purchaseYear', '도입연도', '도입년도')).trim();
@@ -509,11 +522,103 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     studentNo,
     studentId,
     studentName: rawStudentName,
+    email: rawEmail,
     enrollmentStatus: rawEnroll,
     ip: rawIp,
     status,
     components,
     note: rawNote,
+  };
+}
+
+const WIFI_ID_KEYS = ['commonWifiId', 'COMMON_WIFI_ID', 'wifiSsid', 'wifiId'] as const;
+const WIFI_PW_KEYS = ['commonWifiPw', 'COMMON_WIFI_PW', 'wifiPassword', 'wifiPw'] as const;
+
+function pickNonEmptyConfigValue(
+  map: Record<string, string>,
+  keys: readonly string[]
+): string {
+  for (const key of keys) {
+    const val = map[key];
+    if (typeof val === 'string' && val.trim() !== '') {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * 백엔드에서 내려온 config(배열 [{ key, value }] 또는 객체 Record<string, unknown>)를
+ * 표준 ConfigMap(Record<string, string>)으로 정규화합니다.
+ */
+export function normalizeConfigMap(
+  rawConfig: unknown,
+  fallbackDataVersion?: string
+): ConfigMap {
+  const flat: Record<string, string> = {};
+
+  const assignEntry = (rawKey: unknown, rawVal: unknown) => {
+    const k = String(rawKey ?? '').trim();
+    if (!k) return;
+    const v = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
+    // 같은 키가 중복 존재할 경우 비어 있지 않은 값을 우선 유지
+    if (!flat[k] || v !== '') {
+      flat[k] = v;
+    }
+  };
+
+  if (Array.isArray(rawConfig)) {
+    for (const item of rawConfig) {
+      if (Array.isArray(item) && item.length >= 2) {
+        assignEntry(item[0], item[1]);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const k = rec.key ?? rec.Key ?? rec.name ?? rec.Name;
+        const v = rec.value ?? rec.Value ?? rec.val ?? '';
+        assignEntry(k, v);
+      }
+    }
+  } else if (rawConfig && typeof rawConfig === 'object') {
+    for (const [k, v] of Object.entries(rawConfig as Record<string, unknown>)) {
+      // 과거 배열 spread로 생성된 숫자 인덱스({ key, value }) 캐시 아티팩트도 복구
+      if (/^\d+$/.test(k) && v && typeof v === 'object') {
+        const rec = v as Record<string, unknown>;
+        if ('key' in rec || 'Key' in rec) {
+          assignEntry(rec.key ?? rec.Key, rec.value ?? rec.Value ?? '');
+          continue;
+        }
+      }
+      if (v !== null && v !== undefined && typeof v !== 'object') {
+        assignEntry(k, v);
+      }
+    }
+  }
+
+  const resolvedWifiId = pickNonEmptyConfigValue(flat, WIFI_ID_KEYS);
+  const resolvedWifiPw = pickNonEmptyConfigValue(flat, WIFI_PW_KEYS);
+  const resolvedMode = (flat.DISTRIBUTION_MODE || 'ALL') as DistributionMode;
+
+  return {
+    ...flat,
+    dataVersion: flat.dataVersion || fallbackDataVersion || '',
+    BACKUP_FOLDER_ID: flat.BACKUP_FOLDER_ID || '',
+    LAST_MANUAL_BACKUP_AT: flat.LAST_MANUAL_BACKUP_AT || '',
+    COMMON_WIFI_ID: resolvedWifiId,
+    COMMON_WIFI_PW: resolvedWifiPw,
+    commonWifiId: resolvedWifiId,
+    commonWifiPw: resolvedWifiPw,
+    DISTRIBUTION_MODE: resolvedMode,
+  };
+}
+
+export function resolveCommonWifi(rawConfig: unknown): {
+  commonWifiId: string;
+  commonWifiPw: string;
+} {
+  const normalized = normalizeConfigMap(rawConfig);
+  return {
+    commonWifiId: normalized.COMMON_WIFI_ID,
+    commonWifiPw: normalized.COMMON_WIFI_PW,
   };
 }
 
@@ -545,15 +650,7 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
         return d;
       })
     : [];
-  const config: ConfigMap = {
-    dataVersion: raw.config?.dataVersion ?? raw.dataVersion ?? '',
-    BACKUP_FOLDER_ID: raw.config?.BACKUP_FOLDER_ID ?? '',
-    LAST_MANUAL_BACKUP_AT: raw.config?.LAST_MANUAL_BACKUP_AT ?? '',
-    COMMON_WIFI_ID: raw.config?.COMMON_WIFI_ID ?? '',
-    COMMON_WIFI_PW: raw.config?.COMMON_WIFI_PW ?? '',
-    DISTRIBUTION_MODE: raw.config?.DISTRIBUTION_MODE ?? 'ALL',
-    ...(raw.config ?? {}),
-  };
+  const config = normalizeConfigMap(raw.config, raw.dataVersion);
 
   let classSettings: ClassSettingRecord[];
   if (Array.isArray(raw.classSettings)) {
@@ -643,10 +740,38 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
       })
     : [];
 
+  const deviceModels: DeviceModelRecord[] = Array.isArray(raw.deviceModels)
+    ? raw.deviceModels.map((rawM) => {
+        const m = rawM as DeviceModelRecord & Record<string, unknown>;
+        const rawYear = m.purchaseYear;
+        const parsedYear =
+          rawYear === null || rawYear === undefined || String(rawYear).trim() === ''
+            ? null
+            : Number(String(rawYear).replace(/[^\d]/g, ''));
+        return {
+          ...m,
+          id: String(m.id ?? '').trim(),
+          deviceType: String(m.deviceType ?? '').trim(),
+          brand: String(m.brand ?? '').trim(),
+          manufacturer: String(m.manufacturer ?? '').trim(),
+          modelName: String(m.modelName ?? '').trim(),
+          purchaseYear:
+            parsedYear !== null &&
+            Number.isFinite(parsedYear) &&
+            parsedYear >= 1900 &&
+            parsedYear <= 2100
+              ? Math.floor(parsedYear)
+              : null,
+          defaultComponents: normalizeComponents(m.defaultComponents),
+          note: String(m.note ?? '').trim(),
+        };
+      })
+    : [];
+
   return {
     users,
     students: Array.isArray(raw.students) ? raw.students : [],
-    deviceModels: Array.isArray(raw.deviceModels) ? raw.deviceModels : [],
+    deviceModels,
     chargers,
     classSettings,
     devices,
@@ -736,7 +861,7 @@ export const gasApi = {
     }
 
     inFlightVersionPromise = fetchWithTimeoutAndRetry<{ ok: boolean; dataVersion: string }>(
-      `${GAS_API_URL}?action=version`
+      buildGasActionUrl('version', true)
     )
       .then((res) => {
         if (!res.ok) {
@@ -791,7 +916,7 @@ export const gasApi = {
         }));
     }
     const res = await fetchWithTimeoutAndRetry<{ ok: boolean; users: UserRecord[]; error?: string }>(
-      `${GAS_API_URL}?action=loginUsers`
+      buildGasActionUrl('loginUsers')
     );
     if (!res.ok) throw new Error(res.error || '사용자 목록 조회 실패');
     return (res.users ?? []).map(normalizeUserRecord);
@@ -1103,20 +1228,47 @@ export const gasApi = {
       return inFlightBootstrapPromise;
     }
 
-    inFlightBootstrapPromise = fetchWithTimeoutAndRetry<{
-      ok: boolean;
-      data: AppDataSnapshot;
-      error?: string;
-    }>(`${GAS_API_URL}?action=bootstrap`)
-      .then((res) => {
-        if (!res.ok || !res.data) {
-          throw new Error(res.error || '데이터를 불러오지 못했습니다.');
+    const runBootstrapOnce = async (): Promise<AppDataSnapshot> => {
+      const res = await fetchWithTimeoutAndRetry<{
+        ok?: boolean;
+        data?: AppDataSnapshot;
+        devices?: unknown[];
+        error?: string;
+      }>(buildGasActionUrl('bootstrap', force));
+
+      const rawSnapshot =
+        res && res.ok !== false && res.data
+          ? res.data
+          : res && Array.isArray(res.devices)
+          ? (res as unknown as AppDataSnapshot)
+          : null;
+
+      if (!rawSnapshot) {
+        const errMsg = res?.error || '데이터를 불러오지 못했습니다.';
+        if (isAuthFailureMessage(errMsg)) {
+          onAuthFailureHandler?.(errMsg);
+          const authErr = new Error(errMsg) as Error & { noRetry?: boolean };
+          authErr.noRetry = true;
+          throw authErr;
         }
-        return persistSnapshotCache(res.data);
-      })
-      .finally(() => {
-        inFlightBootstrapPromise = null;
-      });
+        throw new Error(errMsg);
+      }
+      return persistSnapshotCache(rawSnapshot);
+    };
+
+    inFlightBootstrapPromise = (async () => {
+      try {
+        return await runBootstrapOnce();
+      } catch (firstErr) {
+        if ((firstErr as { noRetry?: boolean })?.noRetry) {
+          throw firstErr;
+        }
+        await new Promise((r) => window.setTimeout(r, 500));
+        return await runBootstrapOnce();
+      }
+    })().finally(() => {
+      inFlightBootstrapPromise = null;
+    });
 
     return inFlightBootstrapPromise;
   },
@@ -1153,7 +1305,7 @@ export const gasApi = {
       };
     }
 
-    return fetchWithTimeoutAndRetry<HubSummary>(`${GAS_API_URL}?action=summary`);
+    return fetchWithTimeoutAndRetry<HubSummary>(buildGasActionUrl('summary'));
   },
 
   /**
@@ -1176,6 +1328,7 @@ export const gasApi = {
       studentNo?: number | null;
       studentId?: string;
       studentName?: string;
+      email?: string;
       enrollmentStatus?: EnrollmentStatus | 'O' | 'X' | string;
       ip: string;
       status?: DeviceStatus;
@@ -1212,6 +1365,7 @@ export const gasApi = {
         studentNo: params.location === '교실' ? params.studentNo ?? null : null,
         studentId: params.location === '교실' ? cleanSid : '',
         studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+        email: (params.email || '').trim(),
         enrollmentStatus:
           params.location === '교실' ? params.enrollmentStatus || '재학' : '',
         ip: params.ip.trim(),
@@ -1246,7 +1400,60 @@ export const gasApi = {
       deviceId: cleanId,
       status: resolvedStatus,
     });
-    return res.data ?? this.fetchBootstrap(true);
+    if (res.data) return res.data;
+
+    try {
+      return await this.fetchBootstrap(true);
+    } catch (bootstrapErr) {
+      // 서버 POST 저장은 이미 성공했으므로, 일시적 스냅샷 재조회 실패 시 로컬 스냅샷에 즉시 반영
+      const fallbackBase = this.getCachedSnapshot();
+      if (!fallbackBase) throw bootstrapErr;
+      const newDevice: DeviceRecord = {
+        deviceId: cleanId,
+        serial: params.serial.trim(),
+        modelId: params.modelId || '',
+        purchaseYear: params.purchaseYear ?? null,
+        deviceType: params.deviceType.trim(),
+        brand: (params.brand || '').trim(),
+        manufacturer: (params.manufacturer || '').trim(),
+        modelName: (params.modelName || '').trim() || params.deviceType.trim(),
+        location: params.location || '교실',
+        grade: params.location === '교실' ? params.grade ?? null : null,
+        classNum: params.location === '교실' ? params.classNum ?? null : null,
+        studentNo: params.location === '교실' ? params.studentNo ?? null : null,
+        studentId: params.location === '교실' ? cleanSid : '',
+        studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+        email: (params.email || '').trim(),
+        enrollmentStatus:
+          params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+        ip: params.ip.trim(),
+        status: resolvedStatus,
+        components: params.components
+          ? { ...params.components }
+          : {
+              pen: true,
+              case: true,
+              charger: true,
+              handedOut: params.location === '교실' && !isUnassigned,
+            },
+        note: (params.note || '').trim(),
+      };
+      const nextVersion = res.dataVersion || new Date().toISOString();
+      const merged = persistSnapshotCache({
+        ...fallbackBase,
+        devices: [
+          ...fallbackBase.devices.filter((d) => d.deviceId !== newDevice.deviceId),
+          newDevice,
+        ],
+        config: {
+          ...fallbackBase.config,
+          dataVersion: nextVersion,
+        },
+        dataVersion: nextVersion,
+      });
+      void this.fetchBootstrap(true).catch(() => {});
+      return merged;
+    }
   },
 
   /**
@@ -1265,8 +1472,10 @@ export const gasApi = {
       manufacturer?: string;
       modelName?: string;
       location?: DeviceLocation;
+      status?: DeviceStatus;
       studentId?: string;
       studentName?: string;
+      email?: string;
       enrollmentStatus?: string;
       note?: string;
     }
@@ -1286,6 +1495,7 @@ export const gasApi = {
       if (params.manufacturer !== undefined) target.manufacturer = params.manufacturer.trim();
       if (params.modelName !== undefined) target.modelName = params.modelName.trim();
       if (params.location !== undefined) target.location = params.location;
+      if (params.status !== undefined) target.status = params.status;
       if (params.studentId !== undefined) {
         const cleanSid = params.studentId.trim();
         target.studentId = cleanSid;
@@ -1295,6 +1505,7 @@ export const gasApi = {
         if (parsed.studentNo) target.studentNo = parsed.studentNo;
       }
       if (params.studentName !== undefined) target.studentName = params.studentName.trim();
+      if (params.email !== undefined) target.email = params.email.trim();
       if (params.enrollmentStatus !== undefined) {
         target.enrollmentStatus = params.enrollmentStatus.trim();
       }
@@ -1316,7 +1527,59 @@ export const gasApi = {
       role: session.role,
       ...params,
     });
-    return res.data ?? this.fetchBootstrap(true);
+    if (res.data) return res.data;
+
+    try {
+      return await this.fetchBootstrap(true);
+    } catch (bootstrapErr) {
+      const fallbackBase = this.getCachedSnapshot();
+      if (!fallbackBase) throw bootstrapErr;
+      const nextVersion = res.dataVersion || new Date().toISOString();
+      const merged = persistSnapshotCache({
+        ...fallbackBase,
+        devices: fallbackBase.devices.map((d) => {
+          if (d.deviceId !== params.deviceId) return d;
+          const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
+          const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
+          return {
+            ...d,
+            ip: params.ip.trim(),
+            serial: params.serial !== undefined ? params.serial.trim() : d.serial,
+            modelId: params.modelId !== undefined ? params.modelId : d.modelId,
+            purchaseYear: params.purchaseYear !== undefined ? params.purchaseYear : d.purchaseYear,
+            deviceType:
+              params.deviceType !== undefined && params.deviceType.trim()
+                ? params.deviceType.trim()
+                : d.deviceType,
+            brand: params.brand !== undefined ? params.brand.trim() : d.brand,
+            manufacturer:
+              params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
+            modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
+            location: params.location !== undefined ? params.location : d.location,
+            status: params.status !== undefined ? params.status : d.status,
+            studentId: cleanSid,
+            grade: parsed?.grade ?? d.grade,
+            classNum: parsed?.classNum ?? d.classNum,
+            studentNo: parsed?.studentNo ?? d.studentNo,
+            studentName:
+              params.studentName !== undefined ? params.studentName.trim() : d.studentName,
+            email: params.email !== undefined ? params.email.trim() : d.email,
+            enrollmentStatus:
+              params.enrollmentStatus !== undefined
+                ? params.enrollmentStatus.trim()
+                : d.enrollmentStatus,
+            note: params.note !== undefined ? params.note : d.note,
+          };
+        }),
+        config: {
+          ...fallbackBase.config,
+          dataVersion: nextVersion,
+        },
+        dataVersion: nextVersion,
+      });
+      void this.fetchBootstrap(true).catch(() => {});
+      return merged;
+    }
   },
 
   /**
@@ -1921,16 +2184,47 @@ export const gasApi = {
   },
 
   /**
-   * 관리자: Config 값 수정 (BACKUP_FOLDER_ID 등)
+   * 관리자: Config 값 수정 (BACKUP_FOLDER_ID, COMMON_WIFI_ID/PW 등)
    */
   async updateConfig(
     session: AuthSession,
     key: string,
     value: string
   ): Promise<AppDataSnapshot> {
+    const cleanKey = key.trim();
+    const cleanValue = value.trim();
+
+    const applyConfigPatchToSnapshot = (base: AppDataSnapshot, nextVersion?: string): AppDataSnapshot => {
+      const nextConfig: ConfigMap = {
+        ...base.config,
+        [cleanKey]: cleanValue,
+      };
+      if (cleanKey === 'COMMON_WIFI_ID' || cleanKey === 'commonWifiId') {
+        nextConfig.COMMON_WIFI_ID = cleanValue;
+        nextConfig.commonWifiId = cleanValue;
+      } else if (cleanKey === 'COMMON_WIFI_PW' || cleanKey === 'commonWifiPw') {
+        nextConfig.COMMON_WIFI_PW = cleanValue;
+        nextConfig.commonWifiPw = cleanValue;
+      }
+      const ver = nextVersion || base.dataVersion || new Date().toISOString();
+      nextConfig.dataVersion = ver;
+      return persistSnapshotCache({
+        ...base,
+        config: nextConfig,
+        dataVersion: ver,
+      });
+    };
+
     if (!GAS_API_URL) {
-      mockDb.config[key] = value.trim();
-      appendMockAudit(session.name, session.role, '시스템 설정 변경', `${key} 업데이트`);
+      mockDb.config[cleanKey] = cleanValue;
+      if (cleanKey === 'COMMON_WIFI_ID' || cleanKey === 'commonWifiId') {
+        mockDb.config.COMMON_WIFI_ID = cleanValue;
+        mockDb.config.commonWifiId = cleanValue;
+      } else if (cleanKey === 'COMMON_WIFI_PW' || cleanKey === 'commonWifiPw') {
+        mockDb.config.COMMON_WIFI_PW = cleanValue;
+        mockDb.config.commonWifiPw = cleanValue;
+      }
+      appendMockAudit(session.name, session.role, '시스템 설정 변경', `${cleanKey} 업데이트`);
       bumpMockVersion();
       return this.fetchBootstrap(true);
     }
@@ -1939,10 +2233,23 @@ export const gasApi = {
       action: 'updateConfig',
       actor: session.name,
       role: session.role,
-      key,
-      value,
+      key: cleanKey,
+      value: cleanValue,
     });
-    return res.data ?? this.fetchBootstrap(true);
+    if (res.data) {
+      return applyConfigPatchToSnapshot(res.data, res.dataVersion);
+    }
+
+    try {
+      const fresh = await this.fetchBootstrap(true);
+      return applyConfigPatchToSnapshot(fresh, res.dataVersion);
+    } catch (bootstrapErr) {
+      const fallbackBase = this.getCachedSnapshot();
+      if (!fallbackBase) throw bootstrapErr;
+      const merged = applyConfigPatchToSnapshot(fallbackBase, res.dataVersion);
+      void this.fetchBootstrap(true).catch(() => {});
+      return merged;
+    }
   },
 
   /**
@@ -2166,7 +2473,7 @@ export const gasApi = {
         manufacturer: model.manufacturer.trim(),
         modelName: model.modelName.trim(),
         purchaseYear: model.purchaseYear ?? null,
-        defaultComponents: model.defaultComponents.map((c) => c.trim()).filter(Boolean),
+        defaultComponents: normalizeComponents(model.defaultComponents),
         note: model.note.trim(),
       };
 
@@ -2302,7 +2609,7 @@ export const gasApi = {
         d.modelName = model.modelName || resolvedLabel;
 
         if (syncComponents) {
-          const joined = model.defaultComponents.join(' ');
+          const joined = normalizeComponents(model.defaultComponents).join(' ');
           d.components = {
             pen: joined.includes('펜'),
             case:

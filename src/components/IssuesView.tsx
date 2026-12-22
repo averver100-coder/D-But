@@ -92,6 +92,8 @@ export function IssuesView({
       setNewDeviceId('');
       setNewSymptom('');
       setNewAction('');
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setSubmitting(false);
     }
@@ -102,6 +104,8 @@ export function IssuesView({
     try {
       const memo = editingMemo[issue.id] ?? issue.action;
       await onUpdateIssue(issue.id, nextStatus, memo);
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setBusyId(null);
     }

@@ -57,6 +57,7 @@ const SHEET_SCHEMAS = {
     'components',
     'note',
     'updatedAt',
+    'email',
   ],
   Inspections: [
     'inspectedAt',
@@ -359,6 +360,7 @@ function doPost(e) {
       ok: true,
       dataVersion: newVersion,
       result: result,
+      bootstrapError: String(readErr && readErr.message ? readErr.message : readErr),
     });
   }
 }
@@ -555,14 +557,22 @@ function handleCreateDevice_(payload, authUser) {
     rows = [defaultHeaders];
   }
 
-  const headers = rows[0];
-  const idxMap = buildDeviceHeaderIndex_(headers);
+  let headers = rows[0];
+  let idxMap = buildDeviceHeaderIndex_(headers);
   if (idxMap.deviceId !== undefined) {
     for (let r = 1; r < rows.length; r++) {
       if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
         throw new Error('이미 등록된 관리번호입니다: ' + deviceId);
       }
     }
+  }
+
+  const rawEmail = String(payload.email || payload.studentEmail || '').trim();
+  if (rawEmail && idxMap.email === undefined) {
+    const ensured = ensureSheetColumn_(sheet, 'email');
+    rows = ensured.rows;
+    headers = rows[0];
+    idxMap = buildDeviceHeaderIndex_(headers);
   }
 
   const now = new Date().toISOString();
@@ -585,6 +595,7 @@ function handleCreateDevice_(payload, authUser) {
     studentNo: isClassroom ? payload.studentNo || '' : '',
     studentId: rawStudentId,
     studentName: isClassroom ? String(payload.studentName || payload.name || '').trim() : '',
+    email: rawEmail,
     enrollmentStatus: isClassroom
       ? String(payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : '재학').trim()
       : '',
@@ -631,12 +642,24 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
       : undefined;
 
   const sheet = getSheet_('Devices');
-  const rows = sheet.getDataRange().getValues();
+  let rows = sheet.getDataRange().getValues();
   if (rows.length <= 1) throw new Error('기기를 찾을 수 없습니다: ' + deviceId);
-  const headers = rows[0];
-  const idxMap = buildDeviceHeaderIndex_(headers);
+  let headers = rows[0];
+  let idxMap = buildDeviceHeaderIndex_(headers);
   if (idxMap.deviceId === undefined) {
     throw new Error('Devices 시트에서 관리번호(deviceId) 헤더를 찾을 수 없습니다.');
+  }
+
+  const hasIncomingEmail =
+    payload.email !== undefined || payload.studentEmail !== undefined;
+  const incomingEmail = hasIncomingEmail
+    ? String(payload.email !== undefined ? payload.email : payload.studentEmail).trim()
+    : undefined;
+  if (incomingEmail && idxMap.email === undefined) {
+    const ensured = ensureSheetColumn_(sheet, 'email');
+    rows = ensured.rows;
+    headers = rows[0];
+    idxMap = buildDeviceHeaderIndex_(headers);
   }
 
   const now = new Date().toISOString();
@@ -674,7 +697,11 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
         patch.modelName = String(payload.modelName || '').trim();
       }
       if (payload.location !== undefined) {
-        patch.location = String(payload.location || '').trim();
+        const rawLoc = String(payload.location || '').trim();
+        patch.location = rawLoc === '예비 보관' || rawLoc === '예비보관' ? '보관' : rawLoc;
+      }
+      if (payload.status !== undefined) {
+        patch.status = String(payload.status || '').trim();
       }
       if (payload.studentId !== undefined) {
         const cleanSid = String(payload.studentId || '').trim();
@@ -691,6 +718,9 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
         patch.studentName = String(
           payload.studentName !== undefined ? payload.studentName : payload.name
         ).trim();
+      }
+      if (incomingEmail !== undefined) {
+        patch.email = incomingEmail;
       }
       if (payload.enrollmentStatus !== undefined || payload.isEnrolled !== undefined) {
         patch.enrollmentStatus = String(
@@ -1411,17 +1441,6 @@ function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
     const m = modelRows[i];
     const id = String(m.id || '').trim();
     if (!id) continue;
-    let comps = [];
-    try {
-      if (m.defaultComponents) comps = JSON.parse(m.defaultComponents);
-    } catch (_) {
-      comps = String(m.defaultComponents || '')
-        .split(',')
-        .map(function (x) {
-          return x.trim();
-        })
-        .filter(Boolean);
-    }
     modelMap[id] = {
       id: id,
       deviceType: String(m.deviceType || '').trim(),
@@ -1429,7 +1448,7 @@ function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
       manufacturer: String(m.manufacturer || '').trim(),
       modelName: String(m.modelName || '').trim(),
       purchaseYear: sanitizePurchaseYearGas_(m.purchaseYear),
-      defaultComponents: Array.isArray(comps) ? comps : [],
+      defaultComponents: normalizeComponentsGas_(m.defaultComponents),
     };
   }
 
@@ -1508,7 +1527,7 @@ function handleBulkAssignDeviceModelsByGrade_(payload, authUser) {
           }
         } catch (_) {}
       }
-      const joined = model.defaultComponents.join(' ');
+      const joined = normalizeComponentsGas_(model.defaultComponents).join(' ');
       patch.components = JSON.stringify({
         pen: joined.indexOf('펜') !== -1,
         case:
@@ -1753,6 +1772,22 @@ function handleUpdateConfig_(payload, authUser) {
   const value = String(payload.value || '').trim();
   if (!key) throw new Error('설정 키가 필요합니다.');
   setConfigValue_(key, value);
+
+  // 시트에 대소문자/별칭 키(commonWifiId / COMMON_WIFI_ID 등)가 함께 있을 경우 동기화
+  const aliasPairs = {
+    COMMON_WIFI_ID: 'commonWifiId',
+    commonWifiId: 'COMMON_WIFI_ID',
+    COMMON_WIFI_PW: 'commonWifiPw',
+    commonWifiPw: 'COMMON_WIFI_PW',
+  };
+  const aliasKey = aliasPairs[key];
+  if (aliasKey) {
+    const existingConfig = getConfigMap_();
+    if (Object.prototype.hasOwnProperty.call(existingConfig, aliasKey)) {
+      setConfigValue_(aliasKey, value);
+    }
+  }
+
   appendAuditLog_(authUser.name, authUser.role, '시스템 설정 변경', key + ' 업데이트');
   return { key: key, value: value };
 }
@@ -1923,12 +1958,6 @@ function buildBootstrapPayload_() {
     };
   });
   const deviceModels = readSheetAsObjects_('DeviceModels').map(function (m) {
-    let comps = [];
-    try {
-      if (m.defaultComponents) comps = JSON.parse(m.defaultComponents);
-    } catch (_) {
-      comps = String(m.defaultComponents || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-    }
     return {
       id: String(m.id || ''),
       deviceType: String(m.deviceType || ''),
@@ -1936,7 +1965,7 @@ function buildBootstrapPayload_() {
       manufacturer: String(m.manufacturer || ''),
       modelName: String(m.modelName || ''),
       purchaseYear: m.purchaseYear === '' ? null : Number(m.purchaseYear),
-      defaultComponents: comps,
+      defaultComponents: normalizeComponentsGas_(m.defaultComponents),
       note: String(m.note || ''),
     };
   });
@@ -2142,6 +2171,7 @@ const DEVICE_HEADER_ALIASES = {
   studentNo: ['studentno', '번호'],
   studentId: ['studentid', '학번', '학생번호'],
   studentName: ['studentname', 'name', '이름', '학생명', '성명'],
+  email: ['email', 'studentemail', '이메일', '이메일주소', '학생이메일', '메일'],
   enrollmentStatus: ['enrollmentstatus', 'isenrolled', '재학여부', '학적상태', '학적'],
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
   status: ['status', '상태', '기기상태'],
@@ -2354,8 +2384,8 @@ function readDevicesAsObjects_() {
   const headers = values[0];
   const idx = buildDeviceHeaderIndex_(headers);
   const candidates = buildDeviceHeaderCandidates_(headers);
-  const validLocations = ['교실', '보관', '수리'];
-  const validStatuses = ['정상', '고장', '분실', '수리중', '미배정'];
+  const validLocations = ['교실', '보관', '수리', '특별실', '기타'];
+  const validStatuses = ['정상', '예비 보관', '고장', '분실', '수리중', '미배정'];
   const result = [];
 
   for (let i = 1; i < values.length; i++) {
@@ -2527,7 +2557,10 @@ function readDevicesAsObjects_() {
       }
     }
 
-    const resolvedLocation = validLocations.indexOf(rawLocation) !== -1 ? rawLocation : '교실';
+    const normalizedRawLocation =
+      rawLocation === '예비 보관' || rawLocation === '예비보관' ? '보관' : rawLocation;
+    const resolvedLocation =
+      validLocations.indexOf(normalizedRawLocation) !== -1 ? normalizedRawLocation : '교실';
     const resolvedStatus =
       validStatuses.indexOf(rawStatus) !== -1
         ? rawStatus
@@ -2540,6 +2573,7 @@ function readDevicesAsObjects_() {
       studentId: studentId,
       studentName: studentName,
       name: studentName,
+      email: String(getCell('email')).trim(),
       ip: ip,
       deviceId: deviceId,
       assetId: deviceId,
@@ -2655,6 +2689,7 @@ function buildDeviceRowByHeaders_(headers, d, baseRow, nowIso) {
     studentNo: studentNo,
     studentId: studentId,
     studentName: studentName,
+    email: String(d.email || d.studentEmail || '').trim(),
     enrollmentStatus: enrollmentStatus,
     ip: String(d.ip || '').trim(),
     status: String(d.status || '정상').trim(),
@@ -2774,6 +2809,40 @@ function isValidIpv4_(ip) {
     if (n < 0 || n > 255) return false;
   }
   return true;
+}
+
+function normalizeComponentsGas_(val) {
+  if (Array.isArray(val)) {
+    return val
+      .map(function (item) {
+        return String(item === null || item === undefined ? '' : item).trim();
+      })
+      .filter(Boolean);
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .map(function (item) {
+            return String(item === null || item === undefined ? '' : item).trim();
+          })
+          .filter(Boolean);
+      }
+      if (typeof parsed === 'string') {
+        return normalizeComponentsGas_(parsed);
+      }
+    } catch (_) {}
+    return trimmed
+      .split(',')
+      .map(function (s) {
+        return s.trim();
+      })
+      .filter(Boolean);
+  }
+  return [];
 }
 
 function jsonResponse_(obj) {

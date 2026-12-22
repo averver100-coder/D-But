@@ -73,7 +73,9 @@ export function DashboardView({
       .filter((d) => isDeviceInTargetScope(d, safeClassSettings, distributionMode))
       .map((d) => d.deviceId)
   );
-  const spareDevices = data.devices.filter((d) => d.location === '보관');
+  const spareDevices = data.devices.filter(
+    (d) => d.location === '보관' || d.status === '예비 보관'
+  );
   const inspectedIds = new Set(data.inspections.map((i) => i.deviceId));
   const inspectedClassroomCount = targetClassroomDevices.filter((d) =>
     inspectedIds.has(d.deviceId)

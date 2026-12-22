@@ -140,6 +140,11 @@ export function DeviceDetailModal({
             <dt className="text-slate-500">이름</dt>
             <dd className="mt-0.5 font-semibold text-slate-900">
               {device.studentName || '-'}
+              {device.email && (
+                <div className="mt-0.5 font-mono text-[11px] font-normal text-slate-500">
+                  {device.email}
+                </div>
+              )}
             </dd>
           </div>
           <div>

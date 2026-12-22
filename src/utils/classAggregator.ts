@@ -87,7 +87,9 @@ export function buildClassSummaries(
       : [];
 
     const faultyDevices = isTargetClass
-      ? devices.filter((d) => d.status !== '정상' && d.status !== '미배정')
+      ? devices.filter(
+          (d) => d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관'
+        )
       : [];
 
     const uninspected =

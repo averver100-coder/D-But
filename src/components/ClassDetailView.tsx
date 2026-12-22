@@ -126,6 +126,8 @@ export function ClassDetailView({
       await onReportIssue(reportTarget.deviceId, symptom);
       setReportTarget(null);
       setSymptom('');
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setReporting(false);
     }

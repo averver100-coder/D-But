@@ -21,8 +21,8 @@ export interface AuthSession {
   token?: string;
 }
 
-export type DeviceLocation = '교실' | '보관' | '수리';
-export type DeviceStatus = '정상' | '고장' | '분실' | '수리중' | '미배정';
+export type DeviceLocation = '교실' | '보관' | '수리' | '특별실' | '기타';
+export type DeviceStatus = '정상' | '예비 보관' | '고장' | '분실' | '수리중' | '미배정';
 export type DeviceType = '갤럭시탭' | '웨일북' | '아이패드' | '크롬북' | string;
 export type EnrollmentStatus = '재학' | '전출' | '자퇴';
 
@@ -72,6 +72,7 @@ export interface DeviceRecord {
   studentNo: number | null;
   studentId: string; // 학번
   studentName: string; // 학생명
+  email?: string; // 학생 이메일 주소 (선택)
   enrollmentStatus: EnrollmentStatus | 'O' | 'X' | string; // 재학여부 (O/X 또는 재학/전출/자퇴)
   ip: string; // 무선 IP주소
   status: DeviceStatus;
@@ -146,8 +147,9 @@ export interface ConfigMap {
   LAST_MANUAL_BACKUP_AT: string;
   COMMON_WIFI_ID: string;
   COMMON_WIFI_PW: string;
+  STUDENT_EMAIL_DOMAIN?: string;
   DISTRIBUTION_MODE: DistributionMode;
-  [key: string]: string;
+  [key: string]: string | undefined;
 }
 
 export interface HubSummary {

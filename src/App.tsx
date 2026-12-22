@@ -20,7 +20,11 @@ import {
   UserRecord,
   UserRole,
 } from './types';
-import { gasApi, registerAuthFailureHandler } from './services/gasApi';
+import {
+  gasApi,
+  registerAuthFailureHandler,
+  resolveCommonWifi,
+} from './services/gasApi';
 import {
   clearSavedAdminSubTab,
   clearSession,
@@ -31,6 +35,7 @@ import {
 } from './utils/authSessionStorage';
 import { detectFleetIpAnomalies } from './utils/ipValidation';
 import { buildClassSummaries } from './utils/classAggregator';
+import { resolveStudentEmailDomain } from './utils/emailDomain';
 import { LoginView } from './components/LoginView';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { Footer } from './components/Footer';
@@ -358,9 +363,16 @@ export default function App() {
     resetSessionToLogin('info', '다른 성함을 선택할 수 있도록 로그인 화면으로 이동했습니다.');
   };
 
-  // School-wide common Wi-Fi from Config
-  const commonWifiId = data?.config.COMMON_WIFI_ID || '';
-  const commonWifiPw = data?.config.COMMON_WIFI_PW || '';
+  // School-wide common Wi-Fi from Config (배열/객체 및 별칭 키 모두 대응)
+  const { commonWifiId, commonWifiPw } = useMemo(
+    () => resolveCommonWifi(data?.config),
+    [data?.config]
+  );
+
+  const studentEmailDomain = useMemo(
+    () => resolveStudentEmailDomain(data?.config),
+    [data?.config]
+  );
 
   // Derived Fleet Analytics (scoped to active distribution policy)
   const anomalyMap = useMemo(
@@ -380,7 +392,10 @@ export default function App() {
   );
 
   const spareDevices = useMemo(
-    () => (data ? data.devices.filter((d) => d.location === '보관') : []),
+    () =>
+      data
+        ? data.devices.filter((d) => d.location === '보관' || d.status === '예비 보관')
+        : [],
     [data]
   );
 
@@ -391,13 +406,25 @@ export default function App() {
     return classSummaries.find((c) => c.key === key) ?? null;
   }, [session, classSummaries]);
 
-  // Copy device IP + common Wi-Fi ID/PW
+  // Copy device IP (+ email if present) + common Wi-Fi ID/PW
   const handleCopyNetwork = useCallback(
     async (device: DeviceRecord) => {
-      const payload = `IP: ${device.ip || '미설정'} / 공통 Wi-Fi ID: ${commonWifiId || '미설정'} / PW: ${commonWifiPw || '미설정'}`;
+      const cleanEmail = (device.email || '').trim();
+      const parts = [
+        `IP: ${device.ip || '미설정'}`,
+        ...(cleanEmail ? [`이메일: ${cleanEmail}`] : []),
+        `공통 Wi-Fi ID: ${commonWifiId || '미설정'}`,
+        `PW: ${commonWifiPw || '미설정'}`,
+      ];
+      const payload = parts.join(' / ');
       try {
         await copyToClipboard(payload);
-        showToast('success', `${device.deviceId} IP 및 공통 Wi-Fi 정보가 복사되었습니다.`);
+        showToast(
+          'success',
+          cleanEmail
+            ? `${device.deviceId} IP·이메일 및 공통 Wi-Fi 정보가 복사되었습니다.`
+            : `${device.deviceId} IP 및 공통 Wi-Fi 정보가 복사되었습니다.`
+        );
       } catch {
         showToast('error', '클립보드 복사에 실패했습니다.');
       }
@@ -432,6 +459,7 @@ export default function App() {
     studentNo?: number | null;
     studentId?: string;
     studentName?: string;
+    email?: string;
     enrollmentStatus?: string;
     ip: string;
     status?: DeviceStatus;
@@ -467,8 +495,10 @@ export default function App() {
     manufacturer?: string;
     modelName?: string;
     location?: DeviceLocation;
+    status?: DeviceStatus;
     studentId?: string;
     studentName?: string;
+    email?: string;
     enrollmentStatus?: string;
     note: string;
   }) => {
@@ -833,10 +863,21 @@ export default function App() {
       showToast('error', '최고관리자만 공통 무선 인터넷 설정을 수정할 수 있습니다.');
       return;
     }
+    const cleanWifiId = wifiId.trim();
+    const cleanWifiPw = wifiPw.trim();
     try {
-      await gasApi.updateConfig(session, 'COMMON_WIFI_ID', wifiId);
-      const snap = await gasApi.updateConfig(session, 'COMMON_WIFI_PW', wifiPw);
-      setData(snap);
+      await gasApi.updateConfig(session, 'COMMON_WIFI_ID', cleanWifiId);
+      const snap = await gasApi.updateConfig(session, 'COMMON_WIFI_PW', cleanWifiPw);
+      setData({
+        ...snap,
+        config: {
+          ...snap.config,
+          COMMON_WIFI_ID: cleanWifiId,
+          commonWifiId: cleanWifiId,
+          COMMON_WIFI_PW: cleanWifiPw,
+          commonWifiPw: cleanWifiPw,
+        },
+      });
       showToast('success', '전 기기 공통 무선 인터넷 ID/PW가 저장되었습니다.');
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '공통 Wi-Fi 저장 실패');
@@ -1251,6 +1292,7 @@ export default function App() {
         deviceModels={data?.deviceModels ?? []}
         commonWifiId={commonWifiId}
         commonWifiPw={commonWifiPw}
+        studentEmailDomain={studentEmailDomain}
         onClose={() => {
           setIpEditTarget(null);
           setCreateDeviceOpen(false);

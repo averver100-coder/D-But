@@ -36,8 +36,15 @@ import {
 import { matchKoreanName } from '../utils/koreanChosung';
 import { IpWarningBadges } from './IpWarningBadges';
 
-export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare';
+export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare' | 'unassigned';
 type GradeFilterValue = 'ALL' | 1 | 2 | 3;
+
+const isUnassignedDevice = (d: DeviceRecord): boolean =>
+  d.status === '미배정' || isUnassignedDeviceId(d.deviceId);
+const isSpareDevice = (d: DeviceRecord): boolean =>
+  d.location === '보관' ||
+  String(d.location ?? '').trim() === '예비 보관' ||
+  d.status === '예비 보관';
 type SortKey = 'enrollment' | 'note';
 type SortDirection = 'asc' | 'desc';
 
@@ -277,7 +284,7 @@ export function DevicesView({
   }, [devices]);
 
   const spareCount = useMemo(
-    () => devices.filter((d) => d.location === '보관').length,
+    () => devices.filter(isSpareDevice).length,
     [devices]
   );
 
@@ -286,9 +293,12 @@ export function DevicesView({
       all: devices.length,
       'ip-warning': devices.filter((d) => anomalyMap.has(d.deviceId)).length,
       faulty: devices.filter(
-        (d) => (d.status !== '정상' && d.status !== '미배정') || d.location === '수리'
+        (d) =>
+          (d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관') ||
+          d.location === '수리'
       ).length,
       spare: spareCount,
+      unassigned: devices.filter(isUnassignedDevice).length,
     }),
     [devices, anomalyMap, spareCount]
   );
@@ -318,11 +328,12 @@ export function DevicesView({
         if (filter === 'ip-warning' && !anomalyMap.has(d.deviceId)) return false;
         if (
           filter === 'faulty' &&
-          (d.status === '정상' || d.status === '미배정') &&
+          (d.status === '정상' || d.status === '미배정' || d.status === '예비 보관') &&
           d.location !== '수리'
         )
           return false;
-        if (filter === 'spare' && d.location !== '보관') return false;
+        if (filter === 'spare' && !isSpareDevice(d)) return false;
+        if (filter === 'unassigned' && !isUnassignedDevice(d)) return false;
         if (gradeFilter !== 'ALL' && resolveDeviceGrade(d) !== gradeFilter)
           return false;
         if (yearFilter !== 'ALL' && String(d.purchaseYear ?? '') !== yearFilter)
@@ -353,6 +364,7 @@ export function DevicesView({
           (d.studentId || '').toLowerCase().includes(q) ||
           displayStudentId.includes(q) ||
           matchKoreanName(d.studentName || '', trimmedQuery) ||
+          (d.email || '').toLowerCase().includes(q) ||
           (d.enrollmentStatus || '').toLowerCase().includes(q) ||
           matchIpQuery(d.ip, trimmedQuery) ||
           (d.note || '').toLowerCase().includes(q) ||
@@ -464,6 +476,8 @@ export function DevicesView({
     try {
       await onSaveCommonWifi(draftWifiId.trim(), draftWifiPw.trim());
       setEditingWifi(false);
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setSavingWifi(false);
     }
@@ -775,6 +789,7 @@ export function DevicesView({
                 ['ip-warning', 'IP 경고', 'border-red-200 bg-red-50 text-red-700', 'bg-red-600 text-white border-red-600'],
                 ['faulty', '고장·수리', 'border-amber-200 bg-amber-50 text-amber-800', 'bg-amber-500 text-white border-amber-500'],
                 ['spare', '예비 보관', 'border-slate-200 bg-white text-slate-600', 'bg-slate-800 text-white border-slate-800'],
+                ['unassigned', '미배정', 'border-indigo-200 bg-indigo-50 text-indigo-700', 'bg-indigo-600 text-white border-indigo-600'],
               ] as const
             ).map(([key, label, idleTone, activeTone]) => {
               const active = filter === key;
@@ -1012,14 +1027,14 @@ export function DevicesView({
         const renderTableHeader = () => (
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-              <th className="min-w-[84px] px-3.5 py-3 text-left whitespace-nowrap">학번</th>
-              <th className="min-w-[84px] px-3.5 py-3 text-left whitespace-nowrap">이름</th>
-              <th className="min-w-[160px] px-3.5 py-3 text-left whitespace-nowrap">IP</th>
-              <th className="min-w-[116px] px-3.5 py-3 text-left whitespace-nowrap">관리번호</th>
-              <th className="min-w-[148px] px-3.5 py-3 text-left whitespace-nowrap">시리얼번호</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">학번</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">이름</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">IP</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">관리번호</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">시리얼번호</th>
               <th
                 aria-sort={getAriaSort('enrollment')}
-                className={`min-w-[96px] px-3.5 py-3 text-left whitespace-nowrap transition-colors ${
+                className={`px-2.5 py-2.5 text-left whitespace-nowrap transition-colors ${
                   sortState?.key === 'enrollment' ? 'bg-blue-50/70 text-blue-700' : ''
                 }`}
               >
@@ -1033,10 +1048,10 @@ export function DevicesView({
                   {renderSortIcon('enrollment')}
                 </button>
               </th>
-              <th className="min-w-[100px] px-3.5 py-3 text-left whitespace-nowrap">기기종류</th>
+              <th className="px-2.5 py-2.5 text-left whitespace-nowrap">기기종류</th>
               <th
                 aria-sort={getAriaSort('note')}
-                className={`min-w-[150px] px-3.5 py-3 text-left whitespace-nowrap transition-colors ${
+                className={`max-w-[220px] px-2.5 py-2.5 text-left whitespace-nowrap transition-colors ${
                   sortState?.key === 'note' ? 'bg-blue-50/70 text-blue-700' : ''
                 }`}
               >
@@ -1050,7 +1065,7 @@ export function DevicesView({
                   {renderSortIcon('note')}
                 </button>
               </th>
-              <th className="px-3.5 py-3 text-right whitespace-nowrap">관리</th>
+              <th className="px-2.5 py-2.5 text-right whitespace-nowrap">관리</th>
             </tr>
           </thead>
         );
@@ -1064,7 +1079,9 @@ export function DevicesView({
           const displaySid = String(d.studentId || '').trim() || getDisplayStudentId(d) || '-';
           const displayDeviceModel = getDisplayDeviceType(d) || '-';
           const isUnassigned = isUnassignedDeviceId(d.deviceId) || d.status === '미배정';
-          const isFaultyRow = d.status !== '정상' && d.status !== '미배정';
+          const isSpareRow = isSpareDevice(d);
+          const isFaultyRow =
+            d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관';
 
           return (
             <tr
@@ -1077,18 +1094,45 @@ export function DevicesView({
                   : 'hover:bg-slate-50/70'
               }
             >
-              {/* 1. 학번 */}
-              <td className="px-3.5 py-3 text-left align-middle font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
-                {displaySid}
+              {/* 1. 학번 (예비 보관 기기이고 학번이 비어 있으면 '예비 보관' 뱃지 표시) */}
+              <td className="px-2.5 py-2.5 text-left align-middle font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+                {isSpareRow ? (
+                  displaySid === '-' ? (
+                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                      예비 보관
+                    </span>
+                  ) : (
+                    <div className="flex flex-col items-start gap-0.5">
+                      <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-700 whitespace-nowrap">
+                        예비 보관
+                      </span>
+                      <span className="text-[11px] text-slate-500">{displaySid}</span>
+                    </div>
+                  )
+                ) : (
+                  displaySid
+                )}
               </td>
 
-              {/* 2. 이름 */}
-              <td className="px-3.5 py-3 text-left align-middle text-sm font-semibold text-slate-900 whitespace-nowrap">
-                {d.studentName || '-'}
+              {/* 2. 이름 (이메일이 있으면 아래에 작은 회색 글씨로 표시 — 별도 열 추가 없음) */}
+              <td className="px-2.5 py-2.5 text-left align-middle whitespace-nowrap">
+                <div className="flex flex-col">
+                  <span className="text-sm font-semibold text-slate-900">
+                    {d.studentName || '-'}
+                  </span>
+                  {d.email && (
+                    <span
+                      className="mt-0.5 max-w-[160px] truncate font-mono text-[11px] font-normal text-slate-500"
+                      title={d.email}
+                    >
+                      {d.email}
+                    </span>
+                  )}
+                </div>
               </td>
 
               {/* 3. IP (누락·중복 경고 배지 포함) */}
-              <td className="px-3.5 py-3 text-left align-middle whitespace-nowrap">
+              <td className="px-2.5 py-2.5 text-left align-middle whitespace-nowrap">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`font-mono text-xs font-semibold tabular-nums ${
@@ -1106,7 +1150,7 @@ export function DevicesView({
               </td>
 
               {/* 4. 관리번호 */}
-              <td className="px-3.5 py-3 text-left align-middle whitespace-nowrap">
+              <td className="px-2.5 py-2.5 text-left align-middle whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => onOpenDetail(d)}
@@ -1122,12 +1166,12 @@ export function DevicesView({
               </td>
 
               {/* 5. 시리얼번호 */}
-              <td className="px-3.5 py-3 text-left align-middle font-mono text-xs text-slate-600 whitespace-nowrap">
+              <td className="px-2.5 py-2.5 text-left align-middle font-mono text-xs text-slate-600 whitespace-nowrap">
                 {d.serial || '-'}
               </td>
 
               {/* 6. 재학여부 */}
-              <td className="px-3.5 py-3 text-left align-middle whitespace-nowrap">
+              <td className="px-2.5 py-2.5 text-left align-middle whitespace-nowrap">
                 {d.enrollmentStatus ? (
                   <span
                     className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${
@@ -1148,21 +1192,25 @@ export function DevicesView({
               </td>
 
               {/* 7. 기기종류 */}
-              <td className="px-3.5 py-3 text-left align-middle text-xs font-medium text-slate-800 whitespace-nowrap">
+              <td className="px-2.5 py-2.5 text-left align-middle text-xs font-medium text-slate-800 whitespace-nowrap">
                 {displayDeviceModel}
               </td>
 
-              {/* 8. 비고 */}
-              <td className="px-3.5 py-3 text-left align-middle text-xs text-slate-600">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {d.status === '미배정' ? (
-                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+              {/* 8. 비고 (예비 보관 뱃지 제거, max-w-[220px] truncate + 전체 내용 title 툴팁) */}
+              <td
+                className="max-w-[220px] px-2.5 py-2.5 text-left align-middle text-xs text-slate-600"
+                title={d.note || undefined}
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {isUnassigned ? (
+                    <span className="inline-flex shrink-0 items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
                       미배정
                     </span>
                   ) : (
+                    !isSpareRow &&
                     d.status !== '정상' && (
                       <span
-                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
                           d.status === '수리중'
                             ? 'border-amber-200 bg-amber-50 text-amber-800'
                             : 'border-red-200 bg-red-50 text-red-700'
@@ -1173,20 +1221,24 @@ export function DevicesView({
                       </span>
                     )
                   )}
-                  <span className="max-w-[200px] truncate" title={d.note || undefined}>
+                  <span className="block min-w-0 flex-1 truncate" title={d.note || undefined}>
                     {d.note || '-'}
                   </span>
                 </div>
               </td>
 
               {/* 관리 */}
-              <td className="px-3.5 py-3 align-middle text-right whitespace-nowrap">
-                <div className="inline-flex items-center justify-end gap-1.5">
+              <td className="px-2.5 py-2.5 align-middle text-right whitespace-nowrap">
+                <div className="inline-flex items-center justify-end gap-1">
                   <button
                     type="button"
                     onClick={() => handleCopy(d)}
-                    title="IP 및 공통 무선 인터넷 ID/PW 한 번에 복사"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    title={
+                      d.email
+                        ? `IP, 이메일(${d.email}) 및 공통 무선 인터넷 ID/PW 한 번에 복사`
+                        : 'IP 및 공통 무선 인터넷 ID/PW 한 번에 복사'
+                    }
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
                     {copiedId === d.deviceId ? (
                       <>
@@ -1204,7 +1256,7 @@ export function DevicesView({
                   <button
                     type="button"
                     onClick={() => onOpenIpEdit(d)}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                     수정
@@ -1214,7 +1266,7 @@ export function DevicesView({
                     <button
                       type="button"
                       onClick={() => onOpenSwapModal(d)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-slate-900 px-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" />
                       교체
@@ -1249,7 +1301,7 @@ export function DevicesView({
                     </span>
                   </div>
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[1120px] border-collapse text-left text-sm">
+                    <table className="w-full border-collapse text-left text-sm">
                       {renderTableHeader()}
                       <tbody className="divide-y divide-slate-100">
                         {group.items.map(renderRow)}
@@ -1265,7 +1317,7 @@ export function DevicesView({
         return (
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1120px] border-collapse text-left text-sm">
+              <table className="w-full border-collapse text-left text-sm">
                 {renderTableHeader()}
                 <tbody className="divide-y divide-slate-100">
                   {filtered.map(renderRow)}

@@ -49,6 +49,8 @@ export function DeviceSwapModal({
         reason: reason.trim() || '고장 기기 예비 교체',
       });
       onClose();
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시되며 모달은 유지
     } finally {
       setSubmitting(false);
     }

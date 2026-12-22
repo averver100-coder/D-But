@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeviceModelRecord, DeviceRecord } from '../types';
+import { normalizeComponents } from '../utils/deviceComponents';
 import { parseStudentId } from '../utils/gradeClassSort';
 
 interface DeviceModelManagerProps {
@@ -191,7 +192,7 @@ export function DeviceModelManager({
     setManufacturer(m.manufacturer || '');
     setModelName(m.modelName || '');
     setPurchaseYear(m.purchaseYear ? String(m.purchaseYear) : '');
-    setDefaultComponents(m.defaultComponents.length ? [...m.defaultComponents] : []);
+    setDefaultComponents(normalizeComponents(m.defaultComponents));
     setNote(m.note || '');
     setDeleteWarning(null);
     setConfirmDeleteId(null);
@@ -237,6 +238,8 @@ export function DeviceModelManager({
         note: note.trim(),
       });
       resetForm();
+    } catch {
+      // 에러 토스트는 상위 핸들러에서 표시
     } finally {
       setSaving(false);
     }
@@ -589,18 +592,21 @@ export function DeviceModelManager({
 
                         <div className="flex flex-wrap items-center gap-1.5 text-xs">
                           <span className="text-slate-500">기본 구성품:</span>
-                          {m.defaultComponents.length > 0 ? (
-                            m.defaultComponents.map((comp) => (
-                              <span
-                                key={comp}
-                                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
-                              >
-                                {comp}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-slate-400">없음</span>
-                          )}
+                          {(() => {
+                            const comps = normalizeComponents(m.defaultComponents);
+                            return comps.length > 0 ? (
+                              comps.map((comp) => (
+                                <span
+                                  key={comp}
+                                  className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-700"
+                                >
+                                  {comp}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-slate-400">없음</span>
+                            );
+                          })()}
                         </div>
 
                         {m.note && (
