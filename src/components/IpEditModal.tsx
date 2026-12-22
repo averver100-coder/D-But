@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Wifi, X } from 'lucide-react';
+import { AlertTriangle, Info, Wifi, X } from 'lucide-react';
 import {
   DeviceComponents,
   DeviceLocation,
   DeviceModelRecord,
   DeviceRecord,
+  DeviceStatus,
 } from '../types';
 import { isValidIpv4 } from '../utils/ipValidation';
+import {
+  getDisplayDeviceId,
+  isUnassignedDeviceId,
+  parseStudentId,
+} from '../utils/gradeClassSort';
 
 interface IpEditModalProps {
   device: DeviceRecord | null;
@@ -49,6 +55,7 @@ interface IpEditModalProps {
     studentName?: string;
     enrollmentStatus?: string;
     ip: string;
+    status?: DeviceStatus;
     components?: DeviceComponents;
     note: string;
   }) => Promise<void>;
@@ -118,6 +125,7 @@ export function IpEditModal({
   const [enrollmentStatus, setEnrollmentStatus] = useState<'O' | 'X'>('O');
 
   const [selectedModelId, setSelectedModelId] = useState('');
+  const [isCustomModel, setIsCustomModel] = useState(false);
   const [deviceType, setDeviceType] = useState('');
   const [brand, setBrand] = useState('');
   const [manufacturer, setManufacturer] = useState('');
@@ -136,6 +144,15 @@ export function IpEditModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
+
+  const sortedDeviceModels = useMemo(() => {
+    return [...deviceModels].sort((a, b) => {
+      const yA = a.purchaseYear ?? -1;
+      const yB = b.purchaseYear ?? -1;
+      if (yA !== yB) return yB - yA;
+      return getModelDisplayLabel(a).localeCompare(getModelDisplayLabel(b), 'ko');
+    });
+  }, [deviceModels]);
 
   useEffect(() => {
     if (device) {
@@ -156,16 +173,25 @@ export function IpEditModal({
             (m.modelName === device.deviceType ||
               m.modelName === device.modelName ||
               m.deviceType === device.deviceType)
+        ) ||
+        deviceModels.find(
+          (m) =>
+            m.modelName === device.deviceType ||
+            m.modelName === device.modelName
         );
 
-      const resolvedModelLabel =
-        device.deviceModel ||
+      const rawLabel =
         device.deviceType ||
-        device.model ||
         device.modelName ||
         (matchedModel ? getModelDisplayLabel(matchedModel) : '');
+      const resolvedModelLabel = /^(19|20)\d{2}$/.test(rawLabel.trim())
+        ? matchedModel
+          ? getModelDisplayLabel(matchedModel)
+          : ''
+        : rawLabel;
 
-      setSelectedModelId(matchedModel?.id || device.modelId || '');
+      setSelectedModelId(matchedModel?.id || '');
+      setIsCustomModel(!matchedModel && Boolean(resolvedModelLabel.trim()));
       setDeviceType(resolvedModelLabel);
       setBrand(matchedModel?.brand || device.brand || '');
       setManufacturer(matchedModel?.manufacturer || device.manufacturer || '');
@@ -178,7 +204,7 @@ export function IpEditModal({
           : ''
       );
     } else if (createOpen) {
-      const firstModel = deviceModels[0];
+      const firstModel = sortedDeviceModels[0];
       setDeviceId('');
       setSerial('');
       setLocation('교실');
@@ -190,6 +216,7 @@ export function IpEditModal({
       setEnrollmentStatus('O');
       setIp('');
       setNote('');
+      setIsCustomModel(false);
 
       if (firstModel) {
         const label = getModelDisplayLabel(firstModel);
@@ -205,10 +232,10 @@ export function IpEditModal({
         setBrand('');
         setManufacturer('');
         setModelName('');
-        setPurchaseYear('2026');
+        setPurchaseYear('');
       }
     }
-  }, [device, createOpen, deviceModels]);
+  }, [device, createOpen, deviceModels, sortedDeviceModels]);
 
   // Auto-suggest studentId in create mode when grade/class/no are filled
   useEffect(() => {
@@ -221,70 +248,81 @@ export function IpEditModal({
     }
   }, [isCreateMode, grade, classNum, studentNo]);
 
-  // Unique model name suggestions from registered DeviceModels master
-  const modelSuggestions = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const m of deviceModels) {
-      const value = getModelDisplayLabel(m);
-      if (!value) continue;
-      const yearTag = m.purchaseYear ? `${m.purchaseYear}년형` : '';
-      const meta = [yearTag, m.manufacturer, m.deviceType].filter(Boolean).join(' · ');
-      const existing = seen.get(value);
-      seen.set(value, existing ? `${existing} / ${yearTag || m.id}` : meta);
+  const handleStudentIdChange = (nextSid: string) => {
+    setStudentId(nextSid);
+    if (!isCreateMode) return;
+    const parsed = parseStudentId(nextSid);
+    if (parsed.grade && parsed.classNum && parsed.studentNo) {
+      setGrade(String(parsed.grade));
+      setClassNum(String(parsed.classNum));
+      setStudentNo(String(parsed.studentNo));
     }
-    return Array.from(seen.entries()).map(([value, label]) => ({ value, label }));
-  }, [deviceModels]);
+  };
 
   const selectedModel = useMemo(
     () => deviceModels.find((m) => m.id === selectedModelId) ?? null,
     [deviceModels, selectedModelId]
   );
 
-  const handleDeviceTypeChange = (nextVal: string) => {
-    setDeviceType(nextVal);
-    const trimmed = nextVal.trim();
-    if (!trimmed) {
+  const handleSelectModel = (value: string) => {
+    if (value === '__CUSTOM__') {
+      setIsCustomModel(true);
+      setSelectedModelId('');
+      setBrand('');
+      setManufacturer('');
+      return;
+    }
+    setIsCustomModel(false);
+    if (!value) {
+      setSelectedModelId('');
+      setDeviceType('');
+      setBrand('');
+      setManufacturer('');
       setModelName('');
+      setPurchaseYear('');
       return;
     }
-
-    // Keep current modelId if its modelName still matches (preserves year-specific model like 2024 vs 2025)
-    if (
-      selectedModel &&
-      (selectedModel.modelName.trim().toLowerCase() === trimmed.toLowerCase() ||
-        getModelDisplayLabel(selectedModel).toLowerCase() === trimmed.toLowerCase())
-    ) {
-      setModelName(trimmed);
-      return;
-    }
-
-    const candidates = deviceModels.filter(
-      (m) =>
-        m.modelName.trim().toLowerCase() === trimmed.toLowerCase() ||
-        getModelDisplayLabel(m).toLowerCase() === trimmed.toLowerCase()
-    );
-    if (candidates.length > 0) {
-      const currentYearNum = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
-      const matched =
-        (currentYearNum
-          ? candidates.find((m) => m.purchaseYear === currentYearNum)
-          : undefined) ?? candidates[0];
+    const matched = deviceModels.find((m) => m.id === value);
+    if (matched) {
+      const label = getModelDisplayLabel(matched);
       setSelectedModelId(matched.id);
+      setDeviceType(label);
       setBrand(matched.brand);
       setManufacturer(matched.manufacturer);
-      setModelName(matched.modelName || trimmed);
+      setModelName(matched.modelName || label);
       setPurchaseYear(matched.purchaseYear ? String(matched.purchaseYear) : '');
-    } else {
-      setModelName(trimmed);
     }
   };
+
+  const isUnassignedCreate =
+    isCreateMode &&
+    location === '교실' &&
+    !deviceId.trim() &&
+    Boolean(studentName.trim()) &&
+    Boolean(studentId.trim());
+
+  const autoUnassignedDeviceId = isUnassignedCreate
+    ? `UNASSIGNED-${studentId.trim()}`
+    : '';
+
+  const canSubmitCreate =
+    Boolean(deviceId.trim()) || isUnassignedCreate;
+
+  const isEditingUnassigned =
+    !isCreateMode &&
+    Boolean(device) &&
+    (device?.status === '미배정' || isUnassignedDeviceId(device?.deviceId));
 
   const liveWarnings = useMemo(() => {
     if (!isOpen) return [];
     const warnings: string[] = [];
 
-    if (isCreateMode && deviceId.trim()) {
-      const dupId = allDevices.find((d) => d.deviceId === deviceId.trim());
+    const effectiveCreateId = isCreateMode
+      ? deviceId.trim() || autoUnassignedDeviceId
+      : '';
+
+    if (isCreateMode && effectiveCreateId) {
+      const dupId = allDevices.find((d) => d.deviceId === effectiveCreateId);
       if (dupId) {
         warnings.push(`이미 등록된 관리번호입니다: ${dupId.deviceId}`);
       }
@@ -292,8 +330,10 @@ export function IpEditModal({
 
     const trimmedIp = ip.trim();
     const targetLocation = isCreateMode ? location : device?.location ?? '교실';
+    const skipMissingIpWarning = isUnassignedCreate || isEditingUnassigned;
+
     if (!trimmedIp) {
-      if (targetLocation === '교실') {
+      if (targetLocation === '교실' && !skipMissingIpWarning) {
         warnings.push('교실 배정 기기의 IP가 비어 있습니다 (IP 미설정 경고 발생).');
       }
     } else {
@@ -312,12 +352,24 @@ export function IpEditModal({
       }
     }
     return warnings;
-  }, [isOpen, isCreateMode, deviceId, ip, location, device, allDevices]);
+  }, [
+    isOpen,
+    isCreateMode,
+    deviceId,
+    autoUnassignedDeviceId,
+    isUnassignedCreate,
+    isEditingUnassigned,
+    ip,
+    location,
+    device,
+    allDevices,
+  ]);
 
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCreateMode && !canSubmitCreate) return;
     setSaving(true);
     try {
       const parsedYear = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
@@ -326,15 +378,20 @@ export function IpEditModal({
 
       if (isCreateMode) {
         if (!onCreate) return;
-        const gNum = grade ? Number(grade) : null;
-        const cNum = classNum ? Number(classNum) : null;
-        const sNum = studentNo ? Number(studentNo) : null;
+        const cleanSid = studentId.trim();
+        const parsedSid = parseStudentId(cleanSid);
+        const gNum = parsedSid.grade ?? (grade ? Number(grade) : null);
+        const cNum = parsedSid.classNum ?? (classNum ? Number(classNum) : null);
+        const sNum = parsedSid.studentNo ?? (studentNo ? Number(studentNo) : null);
+        const finalDeviceId = deviceId.trim() || autoUnassignedDeviceId;
+        const isUnassigned = !deviceId.trim() || isUnassignedDeviceId(finalDeviceId);
+
         await onCreate({
-          deviceId: deviceId.trim(),
+          deviceId: finalDeviceId,
           serial: serial.trim(),
           modelId: selectedModelId,
           purchaseYear: validYear,
-          deviceType: cleanDeviceType || '태블릿',
+          deviceType: cleanDeviceType,
           brand: brand.trim(),
           manufacturer: manufacturer.trim(),
           modelName: modelName.trim() || cleanDeviceType,
@@ -342,13 +399,19 @@ export function IpEditModal({
           grade: location === '교실' ? gNum : null,
           classNum: location === '교실' ? cNum : null,
           studentNo: location === '교실' ? sNum : null,
-          studentId: location === '교실' ? studentId.trim() : '',
+          studentId: location === '교실' ? cleanSid : '',
           studentName: location === '교실' ? studentName.trim() : '',
           enrollmentStatus: location === '교실' ? enrollmentStatus.trim() : '',
           ip: ip.trim(),
+          status: isUnassigned ? '미배정' : '정상',
           components: selectedModel
-            ? deriveComponentsFromModel(selectedModel, location === '교실')
-            : { pen: true, case: true, charger: true, handedOut: location === '교실' },
+            ? deriveComponentsFromModel(selectedModel, location === '교실' && !isUnassigned)
+            : {
+                pen: true,
+                case: true,
+                charger: true,
+                handedOut: location === '교실' && !isUnassigned,
+              },
           note: note.trim(),
         });
         onClose();
@@ -401,7 +464,7 @@ export function IpEditModal({
             </h2>
             {!isCreateMode && device ? (
               <p className="mt-1 truncate font-mono text-sm text-slate-500">
-                {device.deviceId} · {device.serial || '시리얼 미등록'}
+                {getDisplayDeviceId(device.deviceId, '미배정')} · {device.serial || '시리얼 미등록'}
                 {' · '}
                 {device.grade && device.classNum
                   ? `${device.grade}학년 ${device.classNum}반 ${device.studentNo ?? '-'}번 ${device.studentName}`
@@ -409,7 +472,7 @@ export function IpEditModal({
               </p>
             ) : (
               <p className="mt-1 text-sm text-slate-500">
-                기기종류(모델) 칸에서 등록된 모델 마스터를 선택하거나 직접 입력해 등록할 수 있습니다.
+                등록된 기기 모델을 선택하거나, 전입생은 관리번호·IP 없이 이름과 학번만으로 미배정 등록할 수 있습니다.
               </p>
             )}
           </div>
@@ -444,14 +507,24 @@ export function IpEditModal({
           {/* 2행 (2열): 관리번호 | 시리얼번호 (S/N) */}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div className="min-w-0">
-              <label className="block text-sm font-semibold text-slate-700">관리번호</label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-sm font-semibold text-slate-700">관리번호</label>
+                {isCreateMode && location === '교실' && !deviceId.trim() && (
+                  <span className="text-[11px] font-medium text-indigo-600">
+                    비워두면 미배정 자동 생성
+                  </span>
+                )}
+              </div>
               <input
                 type="text"
-                required
                 disabled={!isCreateMode}
                 value={deviceId}
                 onChange={(e) => setDeviceId(e.target.value)}
-                placeholder="예: B107010916_0001"
+                placeholder={
+                  isCreateMode && location === '교실'
+                    ? '예: B107010916_0001 (전입생 미배정 시 빈칸)'
+                    : '예: B107010916_0001'
+                }
                 className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 font-mono text-base text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:border-blue-600 focus:outline-none"
               />
             </div>
@@ -470,7 +543,7 @@ export function IpEditModal({
             </div>
           </div>
 
-          {/* 3행 (2열): 기기종류(모델) | 무선 IP 주소 */}
+          {/* 3행 (2열): 기기종류(모델) 전체 선택 드롭다운 | 무선 IP 주소 */}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div className="min-w-0">
               <div className="flex items-center justify-between gap-2">
@@ -483,19 +556,38 @@ export function IpEditModal({
                   </span>
                 )}
               </div>
-              <input
-                type="text"
-                list="ip-edit-device-models-list"
-                value={deviceType}
-                onChange={(e) => handleDeviceTypeChange(e.target.value)}
-                placeholder="등록 모델 선택 또는 직접 입력 (예: Galaxy Tab S10 FE)"
-                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-              <datalist id="ip-edit-device-models-list">
-                {modelSuggestions.map((opt) => (
-                  <option key={opt.value} value={opt.value} label={opt.label} />
-                ))}
-              </datalist>
+              <select
+                aria-label="기기종류 (모델)"
+                value={isCustomModel ? '__CUSTOM__' : selectedModelId}
+                onChange={(e) => handleSelectModel(e.target.value)}
+                className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 text-base font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+              >
+                <option value="">모델 선택 (미지정)</option>
+                {sortedDeviceModels.map((m) => {
+                  const yearLabel = m.purchaseYear ? `[${m.purchaseYear}년형] ` : '';
+                  const mfgLabel = m.manufacturer ? ` · ${m.manufacturer}` : '';
+                  return (
+                    <option key={m.id} value={m.id}>
+                      {yearLabel}
+                      {getModelDisplayLabel(m)}
+                      {mfgLabel}
+                    </option>
+                  );
+                })}
+                <option value="__CUSTOM__">직접 입력...</option>
+              </select>
+              {isCustomModel && (
+                <input
+                  type="text"
+                  value={deviceType}
+                  onChange={(e) => {
+                    setDeviceType(e.target.value);
+                    setModelName(e.target.value);
+                  }}
+                  placeholder="모델명 직접 입력 (예: Galaxy Tab S9 FE)"
+                  className="mt-2 h-10 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                />
+              )}
             </div>
 
             <div className="min-w-0">
@@ -634,7 +726,7 @@ export function IpEditModal({
                     <input
                       type="text"
                       value={studentId}
-                      onChange={(e) => setStudentId(e.target.value)}
+                      onChange={(e) => handleStudentIdChange(e.target.value)}
                       placeholder="10105"
                       className="mt-1 h-10 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 font-mono text-base text-slate-900 focus:border-blue-600 focus:outline-none"
                     />
@@ -655,6 +747,17 @@ export function IpEditModal({
               className="mt-1.5 h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3.5 text-base text-slate-900 focus:border-blue-600 focus:outline-none"
             />
           </div>
+
+          {isUnassignedCreate && (
+            <div className="flex items-start gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-sm text-indigo-900">
+              <Info className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
+              <span>
+                관리번호가 비어 있어 임시 키{' '}
+                <strong className="font-mono font-semibold">{autoUnassignedDeviceId}</strong> · 상태{' '}
+                <strong className="font-semibold">미배정</strong>으로 등록되며, IP 경고 집계에서 제외됩니다.
+              </span>
+            </div>
+          )}
 
           {liveWarnings.length > 0 && (
             <div className="space-y-1 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">
@@ -678,7 +781,7 @@ export function IpEditModal({
             </button>
             <button
               type="submit"
-              disabled={saving || (isCreateMode && !deviceId.trim())}
+              disabled={saving || (isCreateMode && !canSubmitCreate)}
               className="h-11 rounded-lg bg-slate-900 px-6 text-base font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
             >
               {saving ? '저장 중...' : isCreateMode ? '개별 기기 등록' : '변경 저장'}

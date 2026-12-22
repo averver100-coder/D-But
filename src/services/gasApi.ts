@@ -1178,13 +1178,21 @@ export const gasApi = {
       studentName?: string;
       enrollmentStatus?: EnrollmentStatus | 'O' | 'X' | string;
       ip: string;
+      status?: DeviceStatus;
       components?: DeviceComponents;
       note?: string;
     }
   ): Promise<AppDataSnapshot> {
+    const cleanSid = (params.studentId || '').trim();
+    const rawId = params.deviceId.trim();
+    const cleanId =
+      rawId || (params.location === '교실' && cleanSid ? `UNASSIGNED-${cleanSid}` : '');
+    const isUnassigned = !rawId || isUnassignedDeviceId(cleanId) || params.status === '미배정';
+    const resolvedStatus: DeviceStatus =
+      params.status || (isUnassigned ? '미배정' : '정상');
+
     if (!GAS_API_URL) {
-      const cleanId = params.deviceId.trim();
-      if (!cleanId) throw new Error('관리번호를 입력해 주세요.');
+      if (!cleanId) throw new Error('관리번호 또는 학생 학번을 입력해 주세요.');
       if (mockDb.devices.some((d) => d.deviceId === cleanId)) {
         throw new Error(`이미 등록된 관리번호입니다: ${cleanId}`);
       }
@@ -1194,7 +1202,7 @@ export const gasApi = {
         serial: params.serial.trim(),
         modelId: params.modelId || '',
         purchaseYear: params.purchaseYear ?? null,
-        deviceType: params.deviceType.trim() || '태블릿',
+        deviceType: params.deviceType.trim(),
         brand: (params.brand || '').trim(),
         manufacturer: (params.manufacturer || '').trim(),
         modelName: (params.modelName || '').trim(),
@@ -1202,15 +1210,20 @@ export const gasApi = {
         grade: params.location === '교실' ? params.grade ?? null : null,
         classNum: params.location === '교실' ? params.classNum ?? null : null,
         studentNo: params.location === '교실' ? params.studentNo ?? null : null,
-        studentId: params.location === '교실' ? (params.studentId || '').trim() : '',
+        studentId: params.location === '교실' ? cleanSid : '',
         studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
         enrollmentStatus:
           params.location === '교실' ? params.enrollmentStatus || '재학' : '',
         ip: params.ip.trim(),
-        status: '정상',
+        status: resolvedStatus,
         components: params.components
           ? { ...params.components }
-          : { pen: true, case: true, charger: true, handedOut: params.location === '교실' },
+          : {
+              pen: true,
+              case: true,
+              charger: true,
+              handedOut: params.location === '교실' && !isUnassigned,
+            },
         note: (params.note || '').trim(),
       };
 
@@ -1219,7 +1232,7 @@ export const gasApi = {
         session.name,
         session.role,
         '개별 기기 신규 등록',
-        `${newDevice.deviceId} (${newDevice.modelName || newDevice.deviceType}, ${newDevice.purchaseYear ?? '-'}년형, IP: ${newDevice.ip || '미설정'})`
+        `${newDevice.deviceId} (${newDevice.modelName || newDevice.deviceType || '미지정'}, ${newDevice.purchaseYear ?? '-'}년형, 상태: ${newDevice.status}, IP: ${newDevice.ip || '미설정'})`
       );
       bumpMockVersion();
       return this.fetchBootstrap(true);
@@ -1230,6 +1243,8 @@ export const gasApi = {
       actor: session.name,
       role: session.role,
       ...params,
+      deviceId: cleanId,
+      status: resolvedStatus,
     });
     return res.data ?? this.fetchBootstrap(true);
   },

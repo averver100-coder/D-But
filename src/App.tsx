@@ -434,6 +434,7 @@ export default function App() {
     studentName?: string;
     enrollmentStatus?: string;
     ip: string;
+    status?: DeviceStatus;
     components?: DeviceComponents;
     note: string;
   }) => {
@@ -441,7 +442,14 @@ export default function App() {
     try {
       const snap = await gasApi.createDevice(session, params);
       setData(snap);
-      showToast('success', `${params.deviceId} 기기가 신규 등록되었습니다.`);
+      const isUnassigned =
+        params.status === '미배정' || /^UNASSIGNED-/i.test(params.deviceId.trim());
+      showToast(
+        'success',
+        isUnassigned
+          ? `${params.studentName || params.studentId} 학생이 기기 미배정 상태로 등록되었습니다.`
+          : `${params.deviceId} 기기가 신규 등록되었습니다.`
+      );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '기기 등록 실패');
       throw err;

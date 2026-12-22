@@ -536,8 +536,13 @@ function handleChangeOwnPin_(payload) {
 }
 
 function handleCreateDevice_(payload, authUser) {
-  const deviceId = String(payload.deviceId || payload.assetId || '').trim();
-  if (!deviceId) throw new Error('관리번호를 입력해 주세요.');
+  const isClassroom = String(payload.location || '교실') === '교실';
+  const rawStudentId = isClassroom ? String(payload.studentId || '').trim() : '';
+  const rawDeviceId = String(payload.deviceId || payload.assetId || '').trim();
+  const deviceId = rawDeviceId || (isClassroom && rawStudentId ? 'UNASSIGNED-' + rawStudentId : '');
+  if (!deviceId) throw new Error('관리번호 또는 학생 학번을 입력해 주세요.');
+
+  const isUnassigned = !rawDeviceId || /^UNASSIGNED-/i.test(deviceId) || String(payload.status || '').trim() === '미배정';
 
   const sheet = getSheet_('Devices');
   const lastRow = sheet.getLastRow();
@@ -561,9 +566,8 @@ function handleCreateDevice_(payload, authUser) {
   }
 
   const now = new Date().toISOString();
-  const isClassroom = String(payload.location || '교실') === '교실';
   const resolvedDeviceType = String(
-    payload.deviceType || payload.deviceModel || payload.model || payload.modelName || '태블릿'
+    payload.deviceType || payload.deviceModel || payload.model || payload.modelName || ''
   ).trim();
 
   const newDevice = {
@@ -579,14 +583,19 @@ function handleCreateDevice_(payload, authUser) {
     grade: isClassroom ? payload.grade || '' : '',
     classNum: isClassroom ? payload.classNum || '' : '',
     studentNo: isClassroom ? payload.studentNo || '' : '',
-    studentId: isClassroom ? String(payload.studentId || '').trim() : '',
+    studentId: rawStudentId,
     studentName: isClassroom ? String(payload.studentName || payload.name || '').trim() : '',
     enrollmentStatus: isClassroom
       ? String(payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : '재학').trim()
       : '',
     ip: String(payload.ip || '').trim(),
-    status: String(payload.status || '정상').trim(),
-    components: payload.components || { pen: true, case: true, charger: true, handedOut: isClassroom },
+    status: String(payload.status || (isUnassigned ? '미배정' : '정상')).trim(),
+    components: payload.components || {
+      pen: true,
+      case: true,
+      charger: true,
+      handedOut: isClassroom && !isUnassigned,
+    },
     note: String(payload.note !== undefined ? payload.note : payload.notes || payload.memo || '').trim(),
     updatedAt: now,
   };
@@ -596,12 +605,15 @@ function handleCreateDevice_(payload, authUser) {
   if (idxMap.studentId !== undefined) {
     sheet.getRange(nextRow, idxMap.studentId + 1).setNumberFormat('@');
   }
+  if (idxMap.serial !== undefined) {
+    sheet.getRange(nextRow, idxMap.serial + 1).setNumberFormat('@');
+  }
   sheet.getRange(nextRow, 1, 1, headers.length).setValues([alignedRow]);
   appendAuditLog_(
     authUser.name,
     authUser.role,
     '개별 기기 신규 등록',
-    deviceId + ' (' + (newDevice.modelName || newDevice.deviceType) + ')'
+    deviceId + ' (' + (newDevice.modelName || newDevice.deviceType || '미지정') + ')'
   );
   return { created: deviceId };
 }
@@ -1861,14 +1873,23 @@ function buildHubSummary_() {
     return String(i.status) !== '완료' && targetDeviceIds[String(i.deviceId)];
   }).length;
 
+  const isUnassignedRow_ = function (d) {
+    return (
+      String(d.status || '').trim() === '미배정' ||
+      /^UNASSIGNED-/i.test(String(d.deviceId || '').trim())
+    );
+  };
+
   const ipCounts = {};
   targetDevices.forEach(function (d) {
+    if (isUnassignedRow_(d)) return;
     const ip = String(d.ip || '').trim();
     if (ip) ipCounts[ip] = (ipCounts[ip] || 0) + 1;
   });
 
   let ipWarnings = 0;
   targetDevices.forEach(function (d) {
+    if (isUnassignedRow_(d)) return;
     const ip = String(d.ip || '').trim();
     const missing = !ip && String(d.location) === '교실';
     const invalid = ip && !isValidIpv4_(ip);

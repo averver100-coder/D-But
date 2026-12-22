@@ -67,9 +67,13 @@ export function detectFleetIpAnomalies(
       )
     : devices;
 
+  const isUnassignedDevice = (d: DeviceRecord): boolean =>
+    d.status === '미배정' || isUnassignedDeviceId(d.deviceId);
+
   const ipOwners = new Map<string, string[]>();
 
   for (const d of activeDevices) {
+    if (isUnassignedDevice(d)) continue;
     const cleanIp = d.ip.trim();
     if (cleanIp) {
       const list = ipOwners.get(cleanIp) ?? [];
@@ -81,12 +85,12 @@ export function detectFleetIpAnomalies(
   const result = new Map<string, IpAnomaly[]>();
 
   for (const d of activeDevices) {
+    if (isUnassignedDevice(d)) continue;
     const anomalies: IpAnomaly[] = [];
     const cleanIp = d.ip.trim();
 
     if (!cleanIp) {
-      const isUnassigned = d.status === '미배정' || isUnassignedDeviceId(d.deviceId);
-      if (d.location === '교실' && !isUnassigned) {
+      if (d.location === '교실') {
         anomalies.push({
           type: 'MISSING',
           label: 'IP 미설정',
