@@ -9,6 +9,7 @@ import {
 const EXCEL_HEADERS = [
   '학번',
   '이름',
+  '이메일',
   'IP',
   '관리번호',
   '시리얼번호',
@@ -20,6 +21,7 @@ const EXCEL_HEADERS = [
 const COLUMN_WIDTHS = [
   { wch: 10 }, // 학번
   { wch: 12 }, // 이름
+  { wch: 24 }, // 이메일
   { wch: 18 }, // IP
   { wch: 20 }, // 관리번호
   { wch: 20 }, // 시리얼번호
@@ -68,6 +70,7 @@ export function downloadDevicesExcel(
       return [
         String(sid),
         String(d.studentName || ''),
+        String(d.email || ''),
         String(d.ip || ''),
         exportDeviceId,
         String(d.serial || ''),

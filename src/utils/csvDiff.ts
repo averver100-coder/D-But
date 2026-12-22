@@ -20,6 +20,7 @@ const VALID_STATUSES: DeviceStatus[] = ['정상', '고장', '분실', '수리중
 export const STANDARD_CSV_HEADERS = [
   '학번',
   '이름',
+  '이메일',
   'IP',
   '관리번호',
   '시리얼번호',
@@ -54,6 +55,7 @@ const HEADER_ALIASES = {
   classNum: ['반', 'classnum', 'class'],
   studentNo: ['번호', 'studentno'],
   studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
+  email: ['이메일', '이메일주소', '학생이메일', '메일', 'email', 'studentemail'],
   enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
   deviceType: [
@@ -88,6 +90,7 @@ type HeaderField = keyof typeof HEADER_ALIASES;
 const HEADER_DISPLAY_ORDER: { field: HeaderField; label: string }[] = [
   { field: 'studentId', label: '학번' },
   { field: 'studentName', label: '이름' },
+  { field: 'email', label: '이메일' },
   { field: 'ip', label: 'IP' },
   { field: 'deviceId', label: '관리번호' },
   { field: 'serial', label: '시리얼번호' },
@@ -379,6 +382,7 @@ const COMPARE_FIELDS: { key: keyof DeviceRecord; label: string }[] = [
   { key: 'classNum', label: '반' },
   { key: 'studentNo', label: '번호' },
   { key: 'studentName', label: '이름' },
+  { key: 'email', label: '이메일' },
   { key: 'enrollmentStatus', label: '재학여부' },
   { key: 'ip', label: 'IP' },
   { key: 'status', label: '상태' },
@@ -463,6 +467,7 @@ export function buildCsvDiff(
     const rawDeviceId = hasCol('deviceId') ? getVal('deviceId') : '';
     const rawStudentId = hasCol('studentId') ? getVal('studentId') : '';
     const rawStudentName = hasCol('studentName') ? getVal('studentName') : '';
+    const rawEmail = hasCol('email') ? getVal('email') : '';
     const rawIp = hasCol('ip') ? getVal('ip') : '';
     const rawSerial = hasCol('serial') ? getVal('serial') : '';
     const rawEnroll = hasCol('enrollmentStatus') ? getVal('enrollmentStatus') : '';
@@ -657,6 +662,7 @@ export function buildCsvDiff(
       studentNo,
       studentId,
       studentName: hasCol('studentName') ? rawStudentName : prev?.studentName || '',
+      email: hasCol('email') ? rawEmail : prev?.email || '',
       enrollmentStatus,
       ip,
       status,
@@ -729,9 +735,9 @@ export function buildCsvDiff(
 }
 
 export const SAMPLE_CSV_TEMPLATE = `${STANDARD_CSV_HEADER_LINE}
-20101,김서준,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,스마트소프트웨어과
-20102,이민서,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,스마트소프트웨어과
-20621,박전입,,,,○,Galaxy Tab S9 FE,전입생 (기기 미배정)`;
+20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,스마트소프트웨어과
+20102,이민서,20102@senedu.kr,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,스마트소프트웨어과
+20621,박전입,,,,,○,Galaxy Tab S9 FE,전입생 (기기 미배정)`;
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = value == null ? '' : String(value);
@@ -768,6 +774,7 @@ export function buildDevicesCsvContent(
     return [
       studentId,
       d.studentName || '',
+      d.email || '',
       d.ip || '',
       exportDeviceId,
       d.serial || '',

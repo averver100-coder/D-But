@@ -867,7 +867,7 @@ export function IpEditModal({
           ? { left: `${panelPos.left}px`, top: `${panelPos.top}px` }
           : { right: '16px', top: '72px' }
       }
-      className={`fixed z-40 flex w-[450px] max-w-[calc(100vw-1.5rem)] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl ${
+      className={`fixed z-40 flex w-[450px] max-w-[calc(100vw-1.5rem)] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl print:hidden ${
         minimized ? '' : 'max-h-[calc(100vh-1.5rem)]'
       } ${dragging ? 'select-none ring-2 ring-blue-500/30' : ''}`}
     >

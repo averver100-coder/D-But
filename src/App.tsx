@@ -979,7 +979,7 @@ export default function App() {
     >
       {/* Clean 3-Zone Top Bar (only shown after login) */}
       {session && (
-        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+        <header className="sticky top-0 z-30 border-b border-slate-200 bg-white print:hidden">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 md:gap-6 lg:px-8">
             {/* Zone 1: Brand logo + wordmark */}
             <div className="flex shrink-0 items-center gap-2.5">
@@ -1077,12 +1077,12 @@ export default function App() {
           onNotify={showToast}
         />
       ) : (
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-8 print:max-w-none print:px-0 print:py-0">
           {/* Mobile/Tablet Non-Sticky Tab Strip */}
           {allowedTabs.length > 1 && (
             <nav
               aria-label="모바일 메뉴"
-              className="mb-5 flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 md:hidden"
+              className="mb-5 flex items-center gap-1 overflow-x-auto rounded-lg bg-slate-200/70 p-1 md:hidden print:hidden"
             >
               {allowedTabs.map((tab) => {
                 const active = safeActiveTab === tab.id;

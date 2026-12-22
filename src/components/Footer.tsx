@@ -12,8 +12,8 @@ export function Footer({ session, darkMode = false, onOpenAdminModal }: FooterPr
     <footer
       className={
         darkMode
-          ? 'mt-auto border-t border-slate-800/80 bg-[#060b16]'
-          : 'mt-auto border-t border-slate-200 bg-white'
+          ? 'mt-auto border-t border-slate-800/80 bg-[#060b16] print:hidden'
+          : 'mt-auto border-t border-slate-200 bg-white print:hidden'
       }
     >
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-8">

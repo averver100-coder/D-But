@@ -89,7 +89,7 @@ export function ScrollToTopButton({
       aria-hidden={!visible}
       tabIndex={visible ? 0 : -1}
       title="맨 위로 이동"
-      className={`fixed right-5 bottom-6 z-50 inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition-all duration-200 hover:bg-slate-800 hover:shadow-xl active:scale-95 sm:right-6 sm:bottom-6 ${
+      className={`fixed right-5 bottom-6 z-50 inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-white shadow-lg backdrop-blur-xs transition-all duration-200 hover:bg-slate-800 hover:shadow-xl active:scale-95 sm:right-6 sm:bottom-6 print:hidden ${
         visible
           ? 'translate-y-0 opacity-100'
           : 'pointer-events-none translate-y-2 opacity-0'
