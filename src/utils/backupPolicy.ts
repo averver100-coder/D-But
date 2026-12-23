@@ -26,13 +26,42 @@ export interface AutoBackupStatus {
 }
 
 /**
+ * ISO 8601 문자열뿐만 아니라 GAS가 반환하는 KST 형식("YYYY-MM-DD HH:mm:ss")도
+ * 브라우저 타임존과 무관하게 정확한 Date 객체로 파싱합니다.
+ */
+export function parseBackupDate(
+  input: Date | string | number | null | undefined
+): Date | null {
+  if (input instanceof Date) {
+    return Number.isNaN(input.getTime()) ? null : input;
+  }
+  if (typeof input === 'number') {
+    const d = new Date(input);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  const raw = String(input ?? '').trim();
+  if (!raw) return null;
+
+  // 타임존 표기가 없는 "YYYY-MM-DD HH:mm:ss" / "YYYY-MM-DD HH:mm" / "YYYY-MM-DD"는 KST(+09:00)로 해석
+  const kstMatch = raw.match(
+    /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/
+  );
+  if (kstMatch) {
+    const [, y, m, d, hh = '00', mm = '00', ss = '00'] = kstMatch;
+    const isoKst = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T${hh.padStart(2, '0')}:${mm}:${ss}+09:00`;
+    const parsed = new Date(isoKst);
+    if (!Number.isNaN(parsed.getTime())) return parsed;
+  }
+
+  const direct = new Date(raw);
+  return Number.isNaN(direct.getTime()) ? null : direct;
+}
+
+/**
  * KST(Asia/Seoul) 기준 날짜 키(YYYY-MM-DD)를 반환합니다.
  */
 export function getKstDateKey(input: Date | string | number = new Date()): string {
-  const date = input instanceof Date ? input : new Date(input);
-  if (Number.isNaN(date.getTime())) {
-    return getKstDateKey(new Date());
-  }
+  const date = parseBackupDate(input) ?? new Date();
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Seoul',
     year: 'numeric',
@@ -73,13 +102,27 @@ function normalizeBackupType(rawType: unknown, fileName: string): BackupType {
   return 'MANUAL';
 }
 
+function compareBackupCreatedDesc(a: BackupRecord, b: BackupRecord): number {
+  const tA = parseBackupDate(a.createdAt)?.getTime() ?? NaN;
+  const tB = parseBackupDate(b.createdAt)?.getTime() ?? NaN;
+  if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+    return tB - tA;
+  }
+  return b.createdAt.localeCompare(a.createdAt);
+}
+
 export function parseBackupHistory(configOrRaw: unknown): BackupRecord[] {
   if (!configOrRaw) return [];
 
   let raw: unknown = configOrRaw;
   if (typeof configOrRaw === 'object' && !Array.isArray(configOrRaw)) {
     const obj = configOrRaw as Record<string, unknown>;
-    raw = obj[BACKUP_HISTORY_KEY] ?? obj.BACKUP_HISTORY ?? obj.backupHistory;
+    raw =
+      obj.backups ??
+      obj[BACKUP_HISTORY_KEY] ??
+      obj.BACKUP_HISTORY ??
+      obj.backupHistory ??
+      (Array.isArray(obj.data) ? obj.data : undefined);
   }
 
   if (!raw) return [];
@@ -103,25 +146,22 @@ export function parseBackupHistory(configOrRaw: unknown): BackupRecord[] {
     const fileId = String(rec.fileId ?? rec.id ?? '').trim();
     const id = String(rec.id ?? fileId ?? '').trim();
     if (!id || !fileName) continue;
+    const type = normalizeBackupType(rec.type, fileName);
+    const rawSize = typeof rec.size === 'number' ? rec.size : Number(rec.size);
+    const size = Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : undefined;
     records.push({
       id,
       fileName,
       fileId: fileId || id,
       url: typeof rec.url === 'string' && rec.url.trim() ? rec.url.trim() : undefined,
-      type: normalizeBackupType(rec.type, fileName),
+      size,
+      type,
       createdAt: String(rec.createdAt ?? rec.backedUpAt ?? '').trim() || new Date().toISOString(),
-      actor: String(rec.actor ?? '관리자').trim() || '관리자',
+      actor: String(rec.actor ?? '').trim() || (type === 'AUTO' ? '자동 백업' : '관리자'),
     });
   }
 
-  return records.sort((a, b) => {
-    const tA = new Date(a.createdAt).getTime();
-    const tB = new Date(b.createdAt).getTime();
-    if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
-      return tB - tA;
-    }
-    return b.createdAt.localeCompare(a.createdAt);
-  });
+  return records.sort(compareBackupCreatedDesc);
 }
 
 export function isAutoBackupEnabled(config: Partial<ConfigMap> | undefined): boolean {
@@ -137,32 +177,45 @@ export function parseAutoBackupStatus(
   nowMs: number = Date.now()
 ): AutoBackupStatus {
   const enabled = isAutoBackupEnabled(config);
-  const records = history ?? parseBackupHistory(config);
+  const records = (history ? [...history].sort(compareBackupCreatedDesc) : parseBackupHistory(config));
   const autoRecords = records.filter((r) => r.type === 'AUTO');
   const manualRecords = records.filter((r) => r.type === 'MANUAL');
 
   const todayKstDate = getKstDateKey(nowMs);
-  const storedDate = String(config?.AUTO_BACKUP_DAILY_DATE ?? '').trim();
+  const storedDate = String(
+    config?.autoBackupTodayDate ?? config?.AUTO_BACKUP_DAILY_DATE ?? ''
+  ).trim();
+
+  const rawCamelCount = config?.autoBackupTodayCount;
+  const camelCount =
+    rawCamelCount !== undefined && String(rawCamelCount).trim() !== ''
+      ? Number(rawCamelCount)
+      : NaN;
   const storedCountRaw = Number(config?.AUTO_BACKUP_DAILY_COUNT ?? 0);
-  const storedCount = Number.isFinite(storedCountRaw) && storedCountRaw > 0 ? Math.floor(storedCountRaw) : 0;
+
+  const configTodayCount =
+    Number.isFinite(camelCount) && camelCount >= 0 && (!storedDate || storedDate === todayKstDate)
+      ? Math.floor(camelCount)
+      : storedDate === todayKstDate && Number.isFinite(storedCountRaw) && storedCountRaw > 0
+      ? Math.floor(storedCountRaw)
+      : 0;
 
   const todayHistoryAutoCount = autoRecords.filter(
     (r) => getKstDateKey(r.createdAt) === todayKstDate
   ).length;
 
-  const todayCount =
-    storedDate === todayKstDate
-      ? Math.max(storedCount, todayHistoryAutoCount)
-      : todayHistoryAutoCount;
+  const todayCount = Math.max(configTodayCount, todayHistoryAutoCount);
 
-  const lastFromConfig = String(config?.LAST_AUTO_BACKUP_AT ?? '').trim();
+  const lastFromConfig = String(
+    config?.lastAutoBackupAt ?? config?.LAST_AUTO_BACKUP_AT ?? ''
+  ).trim();
   const lastFromHistory = autoRecords[0]?.createdAt || '';
   const lastAutoBackupAt = lastFromConfig || lastFromHistory || null;
 
   let inCooldown = false;
   let remainMinutes = 0;
   if (lastAutoBackupAt) {
-    const lastTs = new Date(lastAutoBackupAt).getTime();
+    const lastTs = parseBackupDate(lastAutoBackupAt)?.getTime() ?? NaN;
     if (Number.isFinite(lastTs)) {
       const elapsed = nowMs - lastTs;
       if (elapsed >= 0 && elapsed < AUTO_BACKUP_COOLDOWN_MS) {
@@ -203,14 +256,7 @@ export function applyBackupWithRollingRetention(
   const deduped = [
     incoming,
     ...existing.filter((r) => r.id !== incoming.id && r.fileId !== incoming.fileId),
-  ].sort((a, b) => {
-    const tA = new Date(a.createdAt).getTime();
-    const tB = new Date(b.createdAt).getTime();
-    if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
-      return tB - tA;
-    }
-    return b.createdAt.localeCompare(a.createdAt);
-  });
+  ].sort(compareBackupCreatedDesc);
 
   const autoList = deduped.filter((r) => r.type === 'AUTO');
   const prunedIds = new Set<string>();
@@ -232,8 +278,8 @@ export function applyBackupWithRollingRetention(
 
 export function formatBackupDateTime(iso: string | null | undefined): string {
   if (!iso) return '기록 없음';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
+  const d = parseBackupDate(iso);
+  if (!d) return iso;
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Seoul',
     year: 'numeric',

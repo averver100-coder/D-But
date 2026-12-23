@@ -160,6 +160,7 @@ export interface BackupRecord {
   fileName: string;
   fileId: string;
   url?: string;
+  size?: number;
   type: BackupType;
   createdAt: string;
   actor: string;
@@ -170,6 +171,9 @@ export interface ConfigMap {
   BACKUP_FOLDER_ID: string;
   LAST_MANUAL_BACKUP_AT: string;
   autoBackupEnabled?: string;
+  lastAutoBackupAt?: string;
+  autoBackupTodayCount?: string;
+  autoBackupTodayDate?: string;
   LAST_AUTO_BACKUP_AT?: string;
   AUTO_BACKUP_DAILY_DATE?: string;
   AUTO_BACKUP_DAILY_COUNT?: string;

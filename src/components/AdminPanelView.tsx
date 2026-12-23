@@ -81,7 +81,7 @@ interface AdminPanelViewProps {
   onOpenCsvModal: () => void;
   onRollover: () => Promise<void>;
   onManualBackup: () => Promise<void>;
-  onRefreshBackups: () => Promise<BackupRecord[]>;
+  onRefreshBackups: (options?: { silent?: boolean }) => Promise<BackupRecord[]>;
   onRestoreBackup: (backupId: string) => Promise<void>;
   onDeleteBackup: (backupId: string) => Promise<void>;
   onUpdateConfig: (key: string, value: string) => Promise<void>;

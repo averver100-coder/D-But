@@ -2426,28 +2426,39 @@ export const gasApi = {
   },
 
   /**
-   * 관리자: 백업 파일 목록 조회 (Google Drive 폴더 동기화 포함)
+   * 관리자: 백업 파일 목록 조회 (GET ?action=listBackups)
    */
-  async listBackups(session: AuthSession): Promise<{ backups: BackupRecord[]; snapshot?: AppDataSnapshot }> {
+  async listBackups(_session?: AuthSession): Promise<{ backups: BackupRecord[]; snapshot?: AppDataSnapshot }> {
     if (!GAS_API_URL) {
       return { backups: parseBackupHistory(mockDb.config) };
     }
 
     try {
-      const res = await postGas<{ backups?: BackupRecord[] }>({
-        action: 'listBackups',
-        actor: session.name,
-        role: session.role,
-      });
-      const snapshot = res.data;
-      const backups = Array.isArray(res.result?.backups)
-        ? parseBackupHistory(res.result.backups)
-        : snapshot
-        ? parseBackupHistory(snapshot.config)
-        : [];
-      return { backups, snapshot };
+      const res = await fetchWithTimeoutAndRetry<{
+        ok?: boolean;
+        success?: boolean;
+        backups?: unknown[];
+        data?: unknown;
+        result?: { backups?: unknown[] };
+        error?: string;
+      }>(buildGasActionUrl('listBackups', true), { method: 'GET' });
+
+      if (res && (res.ok === true || res.success === true || Array.isArray(res.backups) || Array.isArray(res.data))) {
+        const rawList = Array.isArray(res.backups)
+          ? res.backups
+          : Array.isArray(res.data)
+          ? res.data
+          : Array.isArray(res.result?.backups)
+          ? res.result.backups
+          : [];
+        return { backups: parseBackupHistory(rawList) };
+      }
+
+      if (res?.error) {
+        throw new Error(res.error);
+      }
+      return { backups: [] };
     } catch {
-      // 구버전 GAS 배포 환경에서는 Config.backupHistory 기반으로 안전 폴백
       const cached = this.getCachedSnapshot();
       return { backups: parseBackupHistory(cached?.config) };
     }

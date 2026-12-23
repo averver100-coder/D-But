@@ -27,7 +27,7 @@ interface BackupRestoreSectionProps {
   config: ConfigMap;
   onManualBackup: () => Promise<void>;
   onUpdateConfig: (key: string, value: string) => Promise<void>;
-  onRefreshBackups: () => Promise<BackupRecord[]>;
+  onRefreshBackups: (options?: { silent?: boolean }) => Promise<BackupRecord[]>;
   onRestoreBackup: (backupId: string) => Promise<void>;
   onDeleteBackup: (backupId: string) => Promise<void>;
 }
@@ -60,10 +60,28 @@ export function BackupRestoreSection({
     setBackupFolderId(config.BACKUP_FOLDER_ID || '');
   }, [config.BACKUP_FOLDER_ID]);
 
-  // Config.backupHistory가 갱신되면 syncedBackups 오버라이드를 초기화하여 최신 스냅샷을 즉시 반영
+  // [백업 & 복원] 탭 진입 시 GET ?action=listBackups 자동 호출
   useEffect(() => {
-    setSyncedBackups(null);
-  }, [config.backupHistory, config.LAST_AUTO_BACKUP_AT, config.LAST_MANUAL_BACKUP_AT]);
+    let cancelled = false;
+    setSyncingList(true);
+    onRefreshBackups({ silent: true })
+      .then((list) => {
+        if (!cancelled) {
+          setSyncedBackups(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setSyncingList(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+    // 탭 진입 시(마운트) 및 데이터 버전 갱신 시 백업 목록 동기화
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.dataVersion]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -133,6 +151,8 @@ export function BackupRestoreSection({
     setBackingUp(true);
     try {
       await onManualBackup();
+      const list = await onRefreshBackups({ silent: true });
+      setSyncedBackups(list);
     } finally {
       setBackingUp(false);
     }
@@ -141,7 +161,7 @@ export function BackupRestoreSection({
   const handleSyncBackupList = async () => {
     setSyncingList(true);
     try {
-      const list = await onRefreshBackups();
+      const list = await onRefreshBackups({ silent: false });
       setSyncedBackups(list);
     } finally {
       setSyncingList(false);
@@ -154,6 +174,8 @@ export function BackupRestoreSection({
     try {
       await onRestoreBackup(restoreTarget.fileId || restoreTarget.id);
       setRestoreTarget(null);
+      const list = await onRefreshBackups({ silent: true });
+      setSyncedBackups(list);
     } finally {
       setRestoring(false);
     }
@@ -165,6 +187,8 @@ export function BackupRestoreSection({
     try {
       await onDeleteBackup(deleteTarget.fileId || deleteTarget.id);
       setDeleteTarget(null);
+      const list = await onRefreshBackups({ silent: true });
+      setSyncedBackups(list);
     } finally {
       setDeleting(false);
     }
@@ -457,7 +481,14 @@ export function BackupRestoreSection({
           </div>
         </div>
 
-        {filteredBackups.length === 0 ? (
+        {syncingList && syncedBackups === null && filteredBackups.length === 0 ? (
+          <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-10 text-center">
+            <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+            <p className="mt-2 text-sm font-semibold text-slate-700">
+              백업 파일 목록을 불러오는 중입니다...
+            </p>
+          </div>
+        ) : filteredBackups.length === 0 ? (
           <div className="mt-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-10 text-center">
             <Info className="h-6 w-6 text-slate-400" />
             <p className="mt-2 text-sm font-semibold text-slate-700">

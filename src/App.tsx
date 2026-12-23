@@ -1124,7 +1124,7 @@ export default function App() {
     }
   };
 
-  const handleRefreshBackups = async (): Promise<BackupRecord[]> => {
+  const handleRefreshBackups = async (options?: { silent?: boolean }): Promise<BackupRecord[]> => {
     if (!session || !requireAdminOrReject('백업 목록 조회')) {
       return parseBackupHistory(data?.config);
     }
@@ -1133,10 +1133,14 @@ export default function App() {
       if (res.snapshot) {
         setData(res.snapshot);
       }
-      showToast('info', `백업 목록을 동기화했습니다. (${res.backups.length}건)`);
+      if (!options?.silent) {
+        showToast('info', `백업 목록을 동기화했습니다. (${res.backups.length}건)`);
+      }
       return res.backups;
     } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '백업 목록 조회 실패');
+      if (!options?.silent) {
+        showToast('error', err instanceof Error ? err.message : '백업 목록 조회 실패');
+      }
       return parseBackupHistory(data?.config);
     }
   };
