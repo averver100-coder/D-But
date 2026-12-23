@@ -77,6 +77,7 @@ export interface DeviceRecord {
   ip: string; // 무선 IP주소
   status: DeviceStatus;
   components: DeviceComponents;
+  department?: string; // 학과 (과)
   note: string;
 }
 

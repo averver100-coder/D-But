@@ -55,7 +55,7 @@ const isSpareDevice = (d: DeviceRecord): boolean =>
   d.location === '보관' ||
   String(d.location ?? '').trim() === '예비 보관' ||
   d.status === '예비 보관';
-type SortKey = 'enrollment' | 'note';
+type SortKey = 'enrollment' | 'department' | 'note';
 type SortDirection = 'asc' | 'desc';
 
 const ENROLLMENT_X_SET = new Set([
@@ -406,6 +406,7 @@ export function DevicesView({
           (d.email || '').toLowerCase().includes(q) ||
           (d.enrollmentStatus || '').toLowerCase().includes(q) ||
           matchIpQuery(d.ip, trimmedQuery) ||
+          (d.department || '').toLowerCase().includes(q) ||
           (d.note || '').toLowerCase().includes(q) ||
           classToken.includes(q) ||
           classNoToken.includes(q)
@@ -425,7 +426,19 @@ export function DevicesView({
           return sortState.dir === 'asc' ? rankA - rankB : rankB - rankA;
         }
 
-        // note (비고/과) 한글 가나다순, 빈 값은 항상 맨 뒤
+        if (sortState.key === 'department') {
+          // 과(학과) 한글 가나다순, 빈 값은 항상 맨 뒤
+          const aDept = (a.department || '').trim();
+          const bDept = (b.department || '').trim();
+          if (!aDept && !bDept) return compareByStudentIdName(a, b);
+          if (!aDept) return 1;
+          if (!bDept) return -1;
+          const cmp = aDept.localeCompare(bDept, 'ko');
+          if (cmp !== 0) return sortState.dir === 'asc' ? cmp : -cmp;
+          return compareByStudentIdName(a, b);
+        }
+
+        // note (비고) 한글 가나다순, 빈 값은 항상 맨 뒤
         const aNote = (a.note || '').trim();
         const bNote = (b.note || '').trim();
         if (!aNote && !bNote) return compareByStudentIdName(a, b);
@@ -925,7 +938,7 @@ export function DevicesView({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="학번, 이름/초성, IP, 관리번호, 시리얼"
+            placeholder="학번, 이름/초성, 과, IP, 관리번호, 시리얼, 비고"
             className="h-9 w-full rounded-lg border border-slate-200 bg-white pr-8 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
           />
           {query && (
@@ -1116,7 +1129,7 @@ export function DevicesView({
         </div>
       </div>
 
-      {/* Standardized 9-Column Table (Matches CSV/Excel Header Order + Manage Actions) */}
+      {/* Standardized 10-Column Table (Matches CSV/Excel Header Order + Manage Actions) */}
       {(() => {
         const renderSortIcon = (key: SortKey) => {
           if (sortState?.key !== key) {
@@ -1141,6 +1154,13 @@ export function DevicesView({
             ? '현재: 비재학(X) 먼저 보기 (클릭: 재학(O) 먼저 보기)'
             : '현재: 재학(O) 먼저 보기 (클릭: 기본 학번 순)';
 
+        const deptSortTitle =
+          sortState?.key !== 'department'
+            ? '과(학과) 정렬 (클릭: 가나다 오름차순)'
+            : sortState.dir === 'asc'
+            ? '현재: 가나다 오름차순 (클릭: 내림차순)'
+            : '현재: 가나다 내림차순 (클릭: 기본 학번 순)';
+
         const noteSortTitle =
           sortState?.key !== 'note'
             ? '비고 정렬 (클릭: 가나다 오름차순)'
@@ -1151,17 +1171,17 @@ export function DevicesView({
         const renderTableHeader = () => (
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-              <th className="px-2 py-2.5 text-left whitespace-nowrap">학번</th>
-              <th className="px-2 py-2.5 text-left whitespace-nowrap">이름</th>
-              <th className="max-w-[148px] px-2 py-2.5 text-left whitespace-nowrap print:max-w-none">
+              <th className="px-1.5 py-2.5 text-left whitespace-nowrap">학번</th>
+              <th className="px-1.5 py-2.5 text-left whitespace-nowrap">이름</th>
+              <th className="max-w-[136px] px-1.5 py-2.5 text-left whitespace-nowrap print:max-w-none">
                 이메일
               </th>
-              <th className="px-2 py-2.5 text-left whitespace-nowrap">IP</th>
-              <th className="px-2 py-2.5 text-left whitespace-nowrap">관리번호</th>
-              <th className="px-2 py-2.5 text-left whitespace-nowrap">시리얼번호</th>
+              <th className="px-1.5 py-2.5 text-left whitespace-nowrap">IP</th>
+              <th className="px-1.5 py-2.5 text-left whitespace-nowrap">관리번호</th>
+              <th className="px-1.5 py-2.5 text-left whitespace-nowrap">시리얼번호</th>
               <th
                 aria-sort={getAriaSort('enrollment')}
-                className={`px-2 py-2.5 text-left whitespace-nowrap transition-colors ${
+                className={`px-1.5 py-2.5 text-left whitespace-nowrap transition-colors ${
                   sortState?.key === 'enrollment' ? 'bg-blue-50/70 text-blue-700 print:bg-transparent print:text-slate-900' : ''
                 }`}
               >
@@ -1175,12 +1195,28 @@ export function DevicesView({
                   {renderSortIcon('enrollment')}
                 </button>
               </th>
-              <th className="max-w-[128px] px-2 py-2.5 text-left whitespace-nowrap print:max-w-none">
+              <th className="max-w-[112px] px-1.5 py-2.5 text-left whitespace-nowrap print:max-w-none">
                 기기종류
               </th>
               <th
+                aria-sort={getAriaSort('department')}
+                className={`max-w-[104px] px-1.5 py-2.5 text-left whitespace-nowrap transition-colors print:max-w-none ${
+                  sortState?.key === 'department' ? 'bg-blue-50/70 text-blue-700 print:bg-transparent print:text-slate-900' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleToggleSort('department')}
+                  title={deptSortTitle}
+                  className="inline-flex items-center gap-0.5 font-semibold hover:text-blue-700 focus:outline-none whitespace-nowrap"
+                >
+                  <span>과</span>
+                  {renderSortIcon('department')}
+                </button>
+              </th>
+              <th
                 aria-sort={getAriaSort('note')}
-                className={`max-w-[168px] px-2 py-2.5 text-left whitespace-nowrap transition-colors print:max-w-none ${
+                className={`max-w-[144px] px-1.5 py-2.5 text-left whitespace-nowrap transition-colors print:max-w-none ${
                   sortState?.key === 'note' ? 'bg-blue-50/70 text-blue-700 print:bg-transparent print:text-slate-900' : ''
                 }`}
               >
@@ -1194,7 +1230,7 @@ export function DevicesView({
                   {renderSortIcon('note')}
                 </button>
               </th>
-              <th className="px-2 py-2.5 text-right whitespace-nowrap print:hidden">관리</th>
+              <th className="px-1.5 py-2.5 text-right whitespace-nowrap print:hidden">관리</th>
             </tr>
           </thead>
         );
@@ -1224,7 +1260,7 @@ export function DevicesView({
               }
             >
               {/* 1. 학번 (예비 보관 기기이고 학번이 비어 있으면 '예비 보관' 뱃지 표시) */}
-              <td className="px-2 py-2 text-left align-middle font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
+              <td className="px-1.5 py-2 text-left align-middle font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
                 {isSpareRow ? (
                   displaySid === '-' ? (
                     <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700 whitespace-nowrap">
@@ -1244,13 +1280,13 @@ export function DevicesView({
               </td>
 
               {/* 2. 이름 */}
-              <td className="px-2 py-2 text-left align-middle text-[13px] font-semibold text-slate-900 whitespace-nowrap">
+              <td className="px-1.5 py-2 text-left align-middle text-[13px] font-semibold text-slate-900 whitespace-nowrap">
                 {d.studentName || '-'}
               </td>
 
               {/* 3. 이메일 (별도 컬럼, 가로 스크롤 방지용 컴팩트 너비) */}
               <td
-                className="max-w-[148px] px-2 py-2 text-left align-middle font-mono text-xs text-slate-600 print:max-w-none"
+                className="max-w-[136px] px-1.5 py-2 text-left align-middle font-mono text-xs text-slate-600 print:max-w-none"
                 title={d.email || undefined}
               >
                 {d.email ? (
@@ -1263,7 +1299,7 @@ export function DevicesView({
               </td>
 
               {/* 4. IP (누락·중복 경고 배지 포함) */}
-              <td className="px-2 py-2 text-left align-middle whitespace-nowrap">
+              <td className="px-1.5 py-2 text-left align-middle whitespace-nowrap">
                 <div className="flex flex-wrap items-center gap-1">
                   <span
                     className={`font-mono text-xs font-semibold tabular-nums ${
@@ -1283,7 +1319,7 @@ export function DevicesView({
               </td>
 
               {/* 5. 관리번호 */}
-              <td className="px-2 py-2 text-left align-middle whitespace-nowrap">
+              <td className="px-1.5 py-2 text-left align-middle whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => onOpenDetail(d)}
@@ -1299,12 +1335,12 @@ export function DevicesView({
               </td>
 
               {/* 6. 시리얼번호 */}
-              <td className="px-2 py-2 text-left align-middle font-mono text-xs text-slate-600 whitespace-nowrap">
+              <td className="px-1.5 py-2 text-left align-middle font-mono text-xs text-slate-600 whitespace-nowrap">
                 {d.serial || '-'}
               </td>
 
               {/* 7. 재학여부 */}
-              <td className="px-2 py-2 text-left align-middle whitespace-nowrap">
+              <td className="px-1.5 py-2 text-left align-middle whitespace-nowrap">
                 {d.enrollmentStatus ? (
                   <span
                     className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${
@@ -1326,7 +1362,7 @@ export function DevicesView({
 
               {/* 8. 기기종류 */}
               <td
-                className="max-w-[128px] px-2 py-2 text-left align-middle text-xs font-medium text-slate-800 print:max-w-none"
+                className="max-w-[112px] px-1.5 py-2 text-left align-middle text-xs font-medium text-slate-800 print:max-w-none"
                 title={displayDeviceModel !== '-' ? displayDeviceModel : undefined}
               >
                 <span className="block truncate print:whitespace-normal">
@@ -1334,9 +1370,23 @@ export function DevicesView({
                 </span>
               </td>
 
-              {/* 9. 비고 (예비 보관 뱃지 제거, 컴팩트 말줄임 + 마우스 호버 전체 툴팁) */}
+              {/* 9. 과 (학과 — 비고와 완전 분리) */}
               <td
-                className="max-w-[168px] px-2 py-2 text-left align-middle text-xs text-slate-600 print:max-w-none"
+                className="max-w-[104px] px-1.5 py-2 text-left align-middle text-xs font-medium text-slate-700 print:max-w-none"
+                title={d.department || undefined}
+              >
+                {d.department ? (
+                  <span className="block truncate print:whitespace-normal">
+                    {d.department}
+                  </span>
+                ) : (
+                  <span className="text-slate-300">-</span>
+                )}
+              </td>
+
+              {/* 10. 비고 (순수 메모 전용 + 마우스 호버 전체 툴팁) */}
+              <td
+                className="max-w-[144px] px-1.5 py-2 text-left align-middle text-xs text-slate-600 print:max-w-none"
                 title={d.note || undefined}
               >
                 <div className="flex min-w-0 items-center gap-1">
@@ -1369,7 +1419,7 @@ export function DevicesView({
               </td>
 
               {/* 관리 (인쇄 시 숨김) */}
-              <td className="px-2 py-2 align-middle text-right whitespace-nowrap print:hidden">
+              <td className="px-1.5 py-2 align-middle text-right whitespace-nowrap print:hidden">
                 <div className="inline-flex items-center justify-end gap-1">
                   <button
                     type="button"

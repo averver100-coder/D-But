@@ -63,6 +63,7 @@ interface IpEditModalProps {
     studentName?: string;
     email?: string;
     enrollmentStatus?: string;
+    department?: string;
     note: string;
   }) => Promise<void>;
   onSaveStatusOnly?: (params: {
@@ -91,6 +92,7 @@ interface IpEditModalProps {
     ip: string;
     status?: DeviceStatus;
     components?: DeviceComponents;
+    department?: string;
     note: string;
   }) => Promise<void>;
 }
@@ -260,6 +262,7 @@ export function IpEditModal({
   const [purchaseYear, setPurchaseYear] = useState('');
 
   const [ip, setIp] = useState('');
+  const [department, setDepartment] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [submitError, setSubmitError] = useState('');
@@ -283,6 +286,7 @@ export function IpEditModal({
     isCustomModel: boolean;
     deviceType: string;
     ip: string;
+    department: string;
     note: string;
   } | null>(null);
 
@@ -415,6 +419,7 @@ export function IpEditModal({
       const initEmail = device.email || '';
       const initEnroll = normalizeEnrollmentToOX(device.enrollmentStatus);
       const initIp = device.ip || '';
+      const initDepartment = device.department || '';
       const initNote = device.note || '';
       const initSelectedModelId = matchedModel?.id || '';
       const initIsCustomModel = !matchedModel && Boolean(resolvedModelLabel.trim());
@@ -429,6 +434,7 @@ export function IpEditModal({
       setEmail(initEmail);
       setEnrollmentStatus(initEnroll);
       setIp(initIp);
+      setDepartment(initDepartment);
       setNote(initNote);
       setSelectedModelId(initSelectedModelId);
       setIsCustomModel(initIsCustomModel);
@@ -460,6 +466,7 @@ export function IpEditModal({
         isCustomModel: initIsCustomModel,
         deviceType: resolvedModelLabel,
         ip: initIp,
+        department: initDepartment,
         note: initNote,
       });
     } else if (createOpen && canCreateDevice) {
@@ -486,6 +493,7 @@ export function IpEditModal({
       setEmail('');
       setEnrollmentStatus('O');
       setIp('');
+      setDepartment('');
       setNote('');
       setIsCustomModel(false);
 
@@ -522,6 +530,7 @@ export function IpEditModal({
         isCustomModel: false,
         deviceType: initLabel,
         ip: '',
+        department: '',
         note: '',
       });
     }
@@ -779,7 +788,8 @@ export function IpEditModal({
       selectedModelId !== initialSnapshot.selectedModelId ||
       isCustomModel !== initialSnapshot.isCustomModel ||
       deviceType !== initialSnapshot.deviceType ||
-      ip !== initialSnapshot.ip
+      ip !== initialSnapshot.ip ||
+      department !== initialSnapshot.department
     ) {
       return true;
     }
@@ -812,6 +822,7 @@ export function IpEditModal({
     isCustomModel,
     deviceType,
     ip,
+    department,
     note,
   ]);
 
@@ -903,6 +914,7 @@ export function IpEditModal({
                 charger: true,
                 handedOut: finalLocation === '교실' && !isUnassigned,
               },
+          department: department.trim(),
           note: note.trim(),
         });
         onClose();
@@ -941,6 +953,7 @@ export function IpEditModal({
         studentName: studentName.trim(),
         email: email.trim(),
         enrollmentStatus: enrollmentStatus.trim(),
+        department: department.trim(),
         note: finalNote,
       });
       onClose();
@@ -1542,22 +1555,51 @@ export function IpEditModal({
               </div>
             </div>
 
-            {/* 6행 (전체 폭): 비고 */}
+            {/* 6행 (전체 폭): 과 (학과) — 비고와 완전 분리 */}
             <div className="min-w-0">
-              <label className="block text-xs font-semibold text-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="ip-edit-department"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  과 (학과)
+                </label>
+                <span className="text-[10px] text-slate-400">
+                  {isMasterEditable ? '비고와 별도 저장' : '읽기 전용'}
+                </span>
+              </div>
+              <input
+                id="ip-edit-department"
+                type="text"
+                disabled={!isMasterEditable}
+                readOnly={!isMasterEditable}
+                value={department}
+                onChange={(e) => setDepartment(e.target.value)}
+                placeholder="예: 스마트소프트웨어과, 바이오푸드과, 디지털만화영상과 등"
+                className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            {/* 7행 (전체 폭): 비고 (순수 메모 전용) */}
+            <div className="min-w-0">
+              <label
+                htmlFor="ip-edit-note"
+                className="block text-xs font-semibold text-slate-700"
+              >
                 비고 (메모){' '}
                 {!isMasterEditable && isStatusEditable && (
                   <span className="text-[10px] font-semibold text-blue-600">(편집 가능)</span>
                 )}
               </label>
               <input
+                id="ip-edit-note"
                 type="text"
                 disabled={isReadOnly}
                 readOnly={isReadOnly}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="변경 사유, 파손/누락 메모 또는 점검 내용"
-                className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
+                placeholder="전출·파손·누락·변경 사유 등 특이사항 메모"
+                className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
               />
             </div>
 

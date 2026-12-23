@@ -610,6 +610,7 @@ export default function App() {
     ip: string;
     status?: DeviceStatus;
     components?: DeviceComponents;
+    department?: string;
     note: string;
   }) => {
     if (!session || !canCreateOrDeleteDevice(session.role)) {
@@ -660,6 +661,7 @@ export default function App() {
             charger: true,
             handedOut: params.location === '교실' && !isUnassigned,
           },
+      department: (params.department || '').trim(),
       note: (params.note || '').trim(),
     };
 
@@ -728,6 +730,7 @@ export default function App() {
     studentName?: string;
     email?: string;
     enrollmentStatus?: string;
+    department?: string;
     note: string;
   }) => {
     if (!session || !canEditDeviceMasterFields(session.role, rolePermissions)) {
@@ -792,6 +795,8 @@ export default function App() {
           params.enrollmentStatus !== undefined
             ? params.enrollmentStatus.trim()
             : d.enrollmentStatus,
+        department:
+          params.department !== undefined ? params.department.trim() : d.department,
         note: params.note !== undefined ? params.note : d.note,
       };
     };

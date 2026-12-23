@@ -58,6 +58,7 @@ const SHEET_SCHEMAS = {
     'note',
     'updatedAt',
     'email',
+    'department',
   ],
   Inspections: [
     'inspectedAt',
@@ -656,6 +657,14 @@ function handleCreateDevice_(payload, authUser) {
     idxMap = buildDeviceHeaderIndex_(headers);
   }
 
+  const rawDepartment = String(payload.department || '').trim();
+  if (rawDepartment && idxMap.department === undefined) {
+    const ensured = ensureSheetColumn_(sheet, 'department');
+    rows = ensured.rows;
+    headers = rows[0];
+    idxMap = buildDeviceHeaderIndex_(headers);
+  }
+
   const now = new Date().toISOString();
   const resolvedDeviceType = String(
     payload.deviceType || payload.deviceModel || payload.model || payload.modelName || ''
@@ -688,6 +697,7 @@ function handleCreateDevice_(payload, authUser) {
       charger: true,
       handedOut: isClassroom && !isUnassigned,
     },
+    department: rawDepartment,
     note: String(payload.note !== undefined ? payload.note : payload.notes || payload.memo || '').trim(),
     updatedAt: now,
   };
@@ -738,6 +748,15 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
     : undefined;
   if (incomingEmail && idxMap.email === undefined) {
     const ensured = ensureSheetColumn_(sheet, 'email');
+    rows = ensured.rows;
+    headers = rows[0];
+    idxMap = buildDeviceHeaderIndex_(headers);
+  }
+
+  const incomingDepartment =
+    payload.department !== undefined ? String(payload.department).trim() : undefined;
+  if (incomingDepartment && idxMap.department === undefined) {
+    const ensured = ensureSheetColumn_(sheet, 'department');
     rows = ensured.rows;
     headers = rows[0];
     idxMap = buildDeviceHeaderIndex_(headers);
@@ -808,6 +827,9 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
         patch.enrollmentStatus = String(
           payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : payload.isEnrolled
         ).trim();
+      }
+      if (incomingDepartment !== undefined) {
+        patch.department = incomingDepartment;
       }
       if (note !== undefined) {
         patch.note = note;
@@ -2776,6 +2798,7 @@ const DEVICE_HEADER_ALIASES = {
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
   status: ['status', '상태', '기기상태'],
   components: ['components', '구성품'],
+  department: ['department', 'dept', 'major', '과', '학과', '전공', '계열'],
   note: ['note', 'notes', 'memo', '비고', '메모'],
   updatedAt: ['updatedat', '수정일', '수정일시', '최종수정일', '갱신일시', '업데이트일시'],
   brand: ['brand', '브랜드'],
@@ -3185,6 +3208,7 @@ function readDevicesAsObjects_() {
       deviceModel: resolvedDeviceType,
       model: resolvedDeviceType,
       modelName: modelName || resolvedDeviceType,
+      department: String(getCell('department')).trim(),
       note: note,
       notes: note,
       memo: note,
@@ -3294,6 +3318,7 @@ function buildDeviceRowByHeaders_(headers, d, baseRow, nowIso) {
     ip: String(d.ip || '').trim(),
     status: String(d.status || '정상').trim(),
     components: componentsStr,
+    department: String(d.department || '').trim(),
     note: note,
     updatedAt: String(d.updatedAt || timestamp),
   };

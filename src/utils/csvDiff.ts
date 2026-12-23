@@ -26,6 +26,7 @@ export const STANDARD_CSV_HEADERS = [
   '시리얼번호',
   '재학여부',
   '기기종류',
+  '과',
   '비고',
 ] as const;
 
@@ -82,6 +83,7 @@ const HEADER_ALIASES = {
   modelName: ['모델명', 'modelname'],
   location: ['위치', '배치위치', 'location'],
   status: ['상태', '기기상태', 'status'],
+  department: ['과', '학과', '전공', '계열', 'department', 'dept', 'major'],
   note: ['비고', '메모', 'note', 'notes', 'memo'],
 } as const;
 
@@ -96,6 +98,7 @@ const HEADER_DISPLAY_ORDER: { field: HeaderField; label: string }[] = [
   { field: 'serial', label: '시리얼번호' },
   { field: 'enrollmentStatus', label: '재학여부' },
   { field: 'deviceType', label: '기기종류' },
+  { field: 'department', label: '과' },
   { field: 'note', label: '비고' },
   { field: 'modelId', label: '모델ID' },
   { field: 'purchaseYear', label: '도입연도' },
@@ -386,6 +389,7 @@ const COMPARE_FIELDS: { key: keyof DeviceRecord; label: string }[] = [
   { key: 'enrollmentStatus', label: '재학여부' },
   { key: 'ip', label: 'IP' },
   { key: 'status', label: '상태' },
+  { key: 'department', label: '과' },
   { key: 'note', label: '비고' },
 ];
 
@@ -473,6 +477,7 @@ export function buildCsvDiff(
     const rawEnroll = hasCol('enrollmentStatus') ? getVal('enrollmentStatus') : '';
     const rawDeviceType = hasCol('deviceType') ? getVal('deviceType') : '';
     const rawModelName = hasCol('modelName') ? getVal('modelName') : '';
+    const rawDepartment = hasCol('department') ? getVal('department') : '';
     const rawNote = hasCol('note') ? getVal('note') : '';
 
     // 완전히 비어 있는 행은 무시
@@ -483,6 +488,7 @@ export function buildCsvDiff(
       !rawIp &&
       !rawSerial &&
       !rawDeviceType &&
+      !rawDepartment &&
       !rawNote
     ) {
       continue;
@@ -679,6 +685,7 @@ export function buildCsvDiff(
             charger: true,
             handedOut: true,
           },
+      department: hasCol('department') ? rawDepartment : prev?.department || '',
       note: hasCol('note') ? rawNote : prev?.note || '',
     };
 
@@ -780,6 +787,7 @@ export function buildDevicesCsvContent(
       d.serial || '',
       d.enrollmentStatus || '',
       safeType,
+      d.department || '',
       d.note || '',
     ]
       .map(escapeCsvCell)

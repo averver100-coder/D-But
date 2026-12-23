@@ -15,6 +15,7 @@ const EXCEL_HEADERS = [
   '시리얼번호',
   '재학여부',
   '기기종류',
+  '과',
   '비고',
 ] as const;
 
@@ -27,6 +28,7 @@ const COLUMN_WIDTHS = [
   { wch: 20 }, // 시리얼번호
   { wch: 10 }, // 재학여부
   { wch: 22 }, // 기기종류
+  { wch: 16 }, // 과
   { wch: 28 }, // 비고
 ];
 
@@ -76,6 +78,7 @@ export function downloadDevicesExcel(
         String(d.serial || ''),
         String(d.enrollmentStatus || ''),
         getDeviceModelText(d),
+        String(d.department || ''),
         String(d.note || ''),
       ];
     }),

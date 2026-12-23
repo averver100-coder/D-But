@@ -456,6 +456,9 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     )
   ).trim();
   const rawModelName = String(pick('modelName', '모델명')).trim();
+  const rawDepartment = String(
+    pick('department', 'dept', 'major', '과', '학과', '전공', '계열')
+  ).trim();
   let rawNote = String(pick('note', 'notes', 'memo', '비고', '메모')).trim();
   let rawLocation = String(pick('location', '위치', '배치위치')).trim();
   let rawStatus = String(pick('status', '상태', '기기상태')).trim();
@@ -641,6 +644,7 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     ip: rawIp,
     status,
     components,
+    department: rawDepartment,
     note: rawNote,
   };
 }
@@ -1562,6 +1566,7 @@ export const gasApi = {
       ip: string;
       status?: DeviceStatus;
       components?: DeviceComponents;
+      department?: string;
       note?: string;
     }
   ): Promise<AppDataSnapshot> {
@@ -1607,6 +1612,7 @@ export const gasApi = {
               charger: true,
               handedOut: params.location === '교실' && !isUnassigned,
             },
+        department: (params.department || '').trim(),
         note: (params.note || '').trim(),
       };
 
@@ -1660,6 +1666,7 @@ export const gasApi = {
             charger: true,
             handedOut: params.location === '교실' && !isUnassigned,
           },
+      department: (params.department || '').trim(),
       note: (params.note || '').trim(),
     };
     const nextVersion = res.dataVersion || baseSnapshot?.dataVersion || new Date().toISOString();
@@ -1713,6 +1720,7 @@ export const gasApi = {
       studentName?: string;
       email?: string;
       enrollmentStatus?: string;
+      department?: string;
       note?: string;
     }
   ): Promise<AppDataSnapshot> {
@@ -1751,6 +1759,7 @@ export const gasApi = {
       if (params.enrollmentStatus !== undefined) {
         target.enrollmentStatus = params.enrollmentStatus.trim();
       }
+      if (params.department !== undefined) target.department = params.department.trim();
       if (params.note !== undefined) target.note = params.note;
 
       appendMockAudit(
@@ -1813,6 +1822,8 @@ export const gasApi = {
             params.enrollmentStatus !== undefined
               ? params.enrollmentStatus.trim()
               : d.enrollmentStatus,
+          department:
+            params.department !== undefined ? params.department.trim() : d.department,
           note: params.note !== undefined ? params.note : d.note,
         };
       }),

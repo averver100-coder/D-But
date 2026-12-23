@@ -195,7 +195,11 @@ export function DeviceDetailModal({
               {device.components.charger ? '정상' : '누락'}
             </dd>
           </div>
-          <div className="col-span-2">
+          <div>
+            <dt className="text-slate-500">과 (학과)</dt>
+            <dd className="mt-0.5 font-medium text-slate-800">{device.department || '-'}</dd>
+          </div>
+          <div>
             <dt className="text-slate-500">비고</dt>
             <dd className="mt-0.5 text-slate-800">{device.note || '-'}</dd>
           </div>
