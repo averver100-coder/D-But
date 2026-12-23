@@ -54,7 +54,7 @@ function readAndValidateFromStorage(storage: Storage | null): {
   try {
     const parsed = JSON.parse(raw) as Partial<StoredAuthSession>;
     const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
-    const role = parsed?.role;
+    const role = typeof parsed?.role === 'string' ? parsed.role.trim().toUpperCase() : '';
     const expiresAt = typeof parsed?.expiresAt === 'number' ? parsed.expiresAt : NaN;
 
     const isValid =
@@ -161,9 +161,13 @@ export function saveSession(
   const local = getStorageSafe('local');
   const sess = getStorageSafe('session');
 
+  const normalizedRole = String(session.role || 'TEACHER')
+    .trim()
+    .toUpperCase() as UserRole;
+
   const safePayload: StoredAuthSession = {
     name: String(session.name || '').trim(),
-    role: session.role,
+    role: VALID_ROLES.includes(normalizedRole) ? normalizedRole : 'TEACHER',
     grade:
       typeof session.grade === 'number' && Number.isFinite(session.grade)
         ? session.grade

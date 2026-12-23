@@ -964,9 +964,15 @@ export const gasApi = {
     }
 
     const res = await fetchWithTimeoutAndRetry<{
-      ok: boolean;
-      session?: AuthSession;
+      ok?: boolean;
+      success?: boolean;
+      token?: string;
+      sessionToken?: string;
+      session?: Partial<AuthSession> & Record<string, unknown>;
+      user?: Partial<UserRecord> & Record<string, unknown>;
+      data?: Record<string, unknown>;
       error?: string;
+      message?: string;
     }>(GAS_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -978,10 +984,72 @@ export const gasApi = {
       }),
     });
 
-    if (!res.ok || !res.session) {
-      throw new Error(res.error || '로그인에 실패했습니다.');
+    const isSuccess = res.ok === true || res.success === true;
+    if (!isSuccess) {
+      throw new Error(res.error || res.message || '로그인에 실패했습니다.');
     }
-    return res.session;
+
+    const dataObj =
+      res.data && typeof res.data === 'object' && !Array.isArray(res.data)
+        ? (res.data as Record<string, unknown>)
+        : null;
+    const nestedSession =
+      dataObj?.session && typeof dataObj.session === 'object'
+        ? (dataObj.session as Record<string, unknown>)
+        : null;
+    const nestedUser =
+      dataObj?.user && typeof dataObj.user === 'object'
+        ? (dataObj.user as Record<string, unknown>)
+        : null;
+
+    const candidate: Record<string, unknown> | null =
+      (res.session && typeof res.session === 'object' ? res.session : null) ||
+      (res.user && typeof res.user === 'object' ? res.user : null) ||
+      nestedSession ||
+      nestedUser ||
+      (dataObj && ('name' in dataObj || 'role' in dataObj || 'userName' in dataObj)
+        ? dataObj
+        : null);
+
+    if (!candidate) {
+      throw new Error(res.error || res.message || '로그인에 실패했습니다.');
+    }
+
+    const rawRole = String(candidate.role ?? params.role ?? '').trim().toUpperCase();
+    const resolvedRole: UserRole =
+      rawRole === 'ADMIN' || rawRole === 'SUPER_ADMIN' || rawRole === '최고관리자' || rawRole === '관리자'
+        ? 'ADMIN'
+        : rawRole === 'TUTOR' || rawRole === '튜터' || rawRole === '디지털튜터'
+        ? 'TUTOR'
+        : rawRole === 'TEACHER' || rawRole === '담임' || rawRole === '담임교사' || rawRole === '교사'
+        ? 'TEACHER'
+        : params.role;
+
+    const resolvedName = String(
+      candidate.name ?? candidate.userName ?? cleanName ?? (resolvedRole === 'ADMIN' ? '최고관리자' : '')
+    ).trim();
+
+    if (!resolvedName) {
+      throw new Error(res.error || res.message || '로그인에 실패했습니다.');
+    }
+
+    const resolvedToken = String(
+      res.token ??
+        res.sessionToken ??
+        candidate.token ??
+        candidate.sessionToken ??
+        dataObj?.token ??
+        dataObj?.sessionToken ??
+        ''
+    ).trim();
+
+    return {
+      name: resolvedName,
+      role: resolvedRole,
+      grade: toNullableInt(candidate.grade),
+      classNum: toNullableInt(candidate.classNum ?? candidate.class),
+      ...(resolvedToken ? { token: resolvedToken } : {}),
+    };
   },
 
   /**
@@ -1037,11 +1105,15 @@ export const gasApi = {
     }
 
     const res = await fetchWithTimeoutAndRetry<{
-      ok: boolean;
-      session?: AuthSession;
-      user?: Partial<UserRecord>;
-      data?: AppDataSnapshot;
+      ok?: boolean;
+      success?: boolean;
+      token?: string;
+      sessionToken?: string;
+      session?: Partial<AuthSession> & Record<string, unknown>;
+      user?: Partial<UserRecord> & Record<string, unknown>;
+      data?: AppDataSnapshot | (Partial<UserRecord> & Record<string, unknown>);
       error?: string;
+      message?: string;
     }>(GAS_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1052,25 +1124,53 @@ export const gasApi = {
       }),
     });
 
-    if (!res.ok) {
-      throw new Error(res.error || '최초 PIN 등록에 실패했습니다.');
+    if (res.ok !== true && res.success !== true) {
+      throw new Error(res.error || res.message || '최초 PIN 등록에 실패했습니다.');
     }
 
-    if (res.data) {
-      persistSnapshotCache(res.data);
+    const isSnapshotData =
+      res.data &&
+      typeof res.data === 'object' &&
+      Array.isArray((res.data as Partial<AppDataSnapshot>).devices);
+    if (isSnapshotData) {
+      persistSnapshotCache(res.data as AppDataSnapshot);
     } else {
       verifiedServerVersion = null;
     }
 
-    if (res.session) {
-      return res.session;
-    }
-    if (res.user && res.user.name && res.user.role) {
+    const resolvedToken = String(
+      res.token ??
+        res.sessionToken ??
+        res.session?.token ??
+        res.user?.token ??
+        ''
+    ).trim();
+
+    const userFromData =
+      !isSnapshotData && res.data && typeof res.data === 'object'
+        ? (res.data as Record<string, unknown>)
+        : null;
+    const candidate = res.session || res.user || userFromData;
+
+    if (candidate && (candidate.name || params.fallbackUser?.name)) {
+      const rawRole = String(candidate.role ?? params.fallbackUser?.role ?? 'TEACHER')
+        .trim()
+        .toUpperCase();
+      const resolvedRole: UserRole =
+        rawRole === 'ADMIN'
+          ? 'ADMIN'
+          : rawRole === 'TUTOR'
+          ? 'TUTOR'
+          : 'TEACHER';
       return {
-        name: res.user.name,
-        role: res.user.role,
-        grade: res.user.grade ?? null,
-        classNum: res.user.classNum ?? null,
+        name: String(candidate.name ?? params.fallbackUser?.name ?? cleanName).trim(),
+        role: resolvedRole,
+        grade: toNullableInt(candidate.grade) ?? params.fallbackUser?.grade ?? null,
+        classNum:
+          toNullableInt(candidate.classNum ?? candidate.class) ??
+          params.fallbackUser?.classNum ??
+          null,
+        ...(resolvedToken ? { token: resolvedToken } : {}),
       };
     }
     if (params.fallbackUser) {
@@ -1079,6 +1179,7 @@ export const gasApi = {
         role: params.fallbackUser.role,
         grade: params.fallbackUser.grade,
         classNum: params.fallbackUser.classNum,
+        ...(resolvedToken ? { token: resolvedToken } : {}),
       };
     }
     throw new Error('등록 후 사용자 세션 정보를 확인할 수 없습니다.');
