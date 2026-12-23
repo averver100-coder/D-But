@@ -246,15 +246,18 @@ function doPost(e) {
       } else {
         switch (action) {
           case 'createDevice':
+            requireAdmin_(authUser);
             result = handleCreateDevice_(payload, authUser);
             break;
           case 'updateDeviceNetwork':
+            requireAdmin_(authUser);
             result = handleUpdateDeviceNetwork_(payload, authUser);
             break;
           case 'updateDeviceStatus':
             result = handleUpdateDeviceStatus_(payload, authUser);
             break;
           case 'swapDevice':
+            requireAdmin_(authUser);
             result = handleSwapDevice_(payload, authUser);
             break;
           case 'recordInspection':
@@ -772,9 +775,27 @@ function handleUpdateDeviceStatus_(payload, authUser) {
 
   for (let r = 1; r < rows.length; r++) {
     if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
+      assertDeviceScopeForActor_(authUser, rows[r], idxMap);
+
+      const currentStatus =
+        idxMap.status !== undefined ? String(rows[r][idxMap.status] || '').trim() : '';
+      const allowedNonAdminStatuses = ['정상', '고장', '수리중', '분실'];
       const patch = { updatedAt: now };
-      if (payload.status !== undefined) patch.status = payload.status;
-      if (payload.location !== undefined) patch.location = payload.location;
+
+      if (payload.status !== undefined) {
+        const nextStatus = String(payload.status || '').trim();
+        if (
+          authUser.role !== 'ADMIN' &&
+          nextStatus !== currentStatus &&
+          allowedNonAdminStatuses.indexOf(nextStatus) === -1
+        ) {
+          throw new Error('해당 기기 상태 변경은 최고관리자만 가능합니다.');
+        }
+        patch.status = nextStatus;
+      }
+      if (payload.location !== undefined && authUser.role === 'ADMIN') {
+        patch.location = payload.location;
+      }
       if (payload.components !== undefined) patch.components = JSON.stringify(payload.components);
       if (payload.note !== undefined) patch.note = payload.note;
 
@@ -904,6 +925,7 @@ function handleSwapDevice_(payload, authUser) {
 function handleRecordInspection_(payload, authUser) {
   const grade = Number(payload.grade);
   const classNum = Number(payload.classNum);
+  assertClassScopeForActor_(authUser, grade, classNum);
   const chargerStatus = String(payload.chargerStatus || '정상');
   const items = payload.items || [];
   const now = new Date().toISOString();
@@ -986,28 +1008,36 @@ function handleCreateIssue_(payload, authUser) {
   const symptom = String(payload.symptom || '').trim();
   const actionMemo = String(payload.actionMemo || '');
 
-  sheet.appendRow([id, now, deviceId, symptom, '접수', actionMemo, now]);
-
-  // 해당 기기 상태를 고장으로 반영
+  // 권한 범위 검증 및 해당 기기 상태를 고장으로 반영
   const devSheet = getSheet_('Devices');
   const devRows = devSheet.getDataRange().getValues();
+  let matchedRowIndex = -1;
+  let devHeaders = [];
+  let devIdx = {};
   if (devRows.length > 1) {
-    const devHeaders = devRows[0];
-    const devIdx = buildDeviceHeaderIndex_(devHeaders);
-    if (devIdx.deviceId !== undefined && devIdx.status !== undefined) {
+    devHeaders = devRows[0];
+    devIdx = buildDeviceHeaderIndex_(devHeaders);
+    if (devIdx.deviceId !== undefined) {
       for (let r = 1; r < devRows.length; r++) {
         if (String(devRows[r][devIdx.deviceId] || '').trim() === deviceId) {
-          const updatedDevRow = applyDevicePatchByHeaders_(
-            devHeaders,
-            devRows[r],
-            { status: '고장', updatedAt: now },
-            now
-          );
-          devSheet.getRange(r + 1, 1, 1, devHeaders.length).setValues([updatedDevRow]);
+          assertDeviceScopeForActor_(authUser, devRows[r], devIdx);
+          matchedRowIndex = r;
           break;
         }
       }
     }
+  }
+
+  sheet.appendRow([id, now, deviceId, symptom, '접수', actionMemo, now]);
+
+  if (matchedRowIndex > 0 && devIdx.status !== undefined) {
+    const updatedDevRow = applyDevicePatchByHeaders_(
+      devHeaders,
+      devRows[matchedRowIndex],
+      { status: '고장', updatedAt: now },
+      now
+    );
+    devSheet.getRange(matchedRowIndex + 1, 1, 1, devHeaders.length).setValues([updatedDevRow]);
   }
 
   appendAuditLog_(authUser.name, authUser.role, '이슈 접수', id + ' (' + deviceId + '): ' + symptom);
@@ -2078,6 +2108,43 @@ function requireAdmin_(authUser) {
   if (!authUser || authUser.role !== 'ADMIN') {
     throw new Error('최고관리자 권한이 필요한 작업입니다.');
   }
+}
+
+function assertClassScopeForActor_(authUser, grade, classNum) {
+  if (!authUser) throw new Error('유효하지 않은 사용자 세션입니다.');
+  if (authUser.role === 'ADMIN') return;
+  if (authUser.role === 'TEACHER') {
+    if (
+      Number(authUser.grade) !== Number(grade) ||
+      Number(authUser.classNum) !== Number(classNum)
+    ) {
+      throw new Error('담당 학급의 데이터만 처리할 수 있습니다.');
+    }
+    return;
+  }
+  if (authUser.role === 'TUTOR') {
+    const assignedGrade = Number(authUser.grade);
+    if (assignedGrade > 0 && Number(grade) !== assignedGrade) {
+      throw new Error('배정 학년의 데이터만 처리할 수 있습니다.');
+    }
+  }
+}
+
+function assertDeviceScopeForActor_(authUser, row, idxMap) {
+  if (!authUser) throw new Error('유효하지 않은 사용자 세션입니다.');
+  if (authUser.role === 'ADMIN') return;
+  let devGrade =
+    idxMap.grade !== undefined && row[idxMap.grade] !== '' ? Number(row[idxMap.grade]) : null;
+  let devClass =
+    idxMap.classNum !== undefined && row[idxMap.classNum] !== ''
+      ? Number(row[idxMap.classNum])
+      : null;
+  if ((!devGrade || !devClass) && idxMap.studentId !== undefined) {
+    const parsed = parseStudentIdGas_(String(row[idxMap.studentId] || '').trim());
+    if (!devGrade && parsed.grade !== null) devGrade = parsed.grade;
+    if (!devClass && parsed.classNum !== null) devClass = parsed.classNum;
+  }
+  assertClassScopeForActor_(authUser, devGrade, devClass);
 }
 
 function getSheet_(name) {

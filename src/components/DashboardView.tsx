@@ -16,13 +16,16 @@ import {
   DeviceRecord,
   DistributionMode,
   IpAnomaly,
+  UserRole,
 } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
 import { compareGradeClass } from '../utils/gradeClassSort';
 import { isDeviceInTargetScope } from '../utils/ipValidation';
+import { canEditDeviceMasterFields, canSwapDevice } from '../utils/permissions';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DashboardViewProps {
+  role: UserRole;
   data: AppDataSnapshot;
   classSummaries: ClassSummary[];
   anomalyMap: Map<string, IpAnomaly[]>;
@@ -40,6 +43,7 @@ function getDistributionModeLabel(mode: DistributionMode): string {
 }
 
 export function DashboardView({
+  role,
   data,
   classSummaries,
   anomalyMap,
@@ -50,6 +54,8 @@ export function DashboardView({
   onOpenIpEdit,
 }: DashboardViewProps) {
   const [showNonTargetClasses, setShowNonTargetClasses] = useState(false);
+  const allowMasterEdit = canEditDeviceMasterFields(role);
+  const allowSwap = canSwapDevice(role);
 
   const distributionMode: DistributionMode = data.config?.DISTRIBUTION_MODE || 'ALL';
   const safeClassSettings = data.classSettings ?? [];
@@ -187,7 +193,9 @@ export function DashboardView({
             <div>
               <h2 className="text-base font-semibold text-slate-900">즉시 조치 필요 기기</h2>
               <p className="text-xs text-slate-500">
-                IP 중복·미설정·형식 오류 및 고장 기기를 바로 수정하거나 예비 기기로 승계 교체할 수 있습니다.
+                {allowMasterEdit
+                  ? 'IP 중복·미설정·형식 오류 및 고장 기기를 바로 수정하거나 예비 기기로 승계 교체할 수 있습니다.'
+                  : 'IP 이상 및 고장 기기의 상태와 비고를 체크해 최고관리자에게 보고할 수 있습니다.'}
               </p>
             </div>
             <button
@@ -238,7 +246,7 @@ export function DashboardView({
                       className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
-                      IP 수정
+                      {allowMasterEdit ? 'IP 수정' : '상태·비고 체크'}
                     </button>
                   </div>
                 </div>
@@ -273,15 +281,26 @@ export function DashboardView({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenSwapModal(device)}
-                      disabled={spareDevices.length === 0}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
-                    >
-                      <ArrowRightLeft className="h-3.5 w-3.5" />
-                      예비 기기 승계 교체
-                    </button>
+                    {allowSwap ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSwapModal(device)}
+                        disabled={spareDevices.length === 0}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5" />
+                        예비 기기 승계 교체
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onOpenIpEdit(device)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        상태·비고 체크
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

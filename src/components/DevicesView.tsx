@@ -35,6 +35,14 @@ import {
   parseStudentId,
 } from '../utils/gradeClassSort';
 import { matchKoreanName } from '../utils/koreanChosung';
+import {
+  canCreateOrDeleteDevice,
+  canEditCommonWifi,
+  canEditDeviceMasterFields,
+  canExportDevices,
+  canSwapDevice,
+  canUploadCsv,
+} from '../utils/permissions';
 import { IpWarningBadges } from './IpWarningBadges';
 
 export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare' | 'unassigned';
@@ -219,6 +227,13 @@ export function DevicesView({
   onOpenCsvModal,
   onNotify,
 }: DevicesViewProps) {
+  const isAdminMaster = canEditDeviceMasterFields(role);
+  const allowCreateDevice = canCreateOrDeleteDevice(role);
+  const allowUploadCsv = canUploadCsv(role);
+  const allowExport = canExportDevices(role);
+  const allowSwap = canSwapDevice(role);
+  const allowEditWifi = canEditCommonWifi(role);
+
   const [filter, setFilter] = useState<DeviceFilterMode>(initialFilter);
   const [gradeFilter, setGradeFilter] = useState<GradeFilterValue>('ALL');
   const [yearFilter, setYearFilter] = useState<string>('ALL');
@@ -491,7 +506,7 @@ export function DevicesView({
 
   const handleSaveCommonWifiSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (role !== 'ADMIN') return;
+    if (!allowEditWifi) return;
     setSavingWifi(true);
     try {
       await onSaveCommonWifi(draftWifiId.trim(), draftWifiPw.trim());
@@ -517,6 +532,10 @@ export function DevicesView({
   );
 
   const handleDownloadCsv = () => {
+    if (!allowExport) {
+      onNotify?.('error', '전체 데이터 내보내기는 최고관리자만 가능합니다.');
+      return;
+    }
     if (visibleOrdered.length === 0) {
       onNotify?.('error', '다운로드할 기기 목록이 없습니다.');
       return;
@@ -526,6 +545,10 @@ export function DevicesView({
   };
 
   const handleDownloadExcel = () => {
+    if (!allowExport) {
+      onNotify?.('error', '전체 데이터 내보내기는 최고관리자만 가능합니다.');
+      return;
+    }
     if (visibleOrdered.length === 0) {
       onNotify?.('error', '엑셀로 추출할 기기 목록이 없습니다.');
       return;
@@ -536,6 +559,10 @@ export function DevicesView({
   };
 
   const handlePrintDevices = () => {
+    if (!allowExport) {
+      onNotify?.('error', '전체 목록 인쇄 및 PDF 출력은 최고관리자만 가능합니다.');
+      return;
+    }
     setExportMenuOpen(false);
     setPrintedAt(formatKstPrintTimestamp());
     window.setTimeout(() => {
@@ -589,21 +616,28 @@ export function DevicesView({
 
       {/* Page Title & Primary Actions */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden">
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="text-lg font-bold text-slate-900">기기 · 무선 IP 목록</h1>
+          {!isAdminMaster && (
+            <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+              조회 · 상태 체크 전용
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenCreateDevice}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            개별 기기 등록
-          </button>
+          {allowCreateDevice && (
+            <button
+              type="button"
+              onClick={onOpenCreateDevice}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              개별 기기 등록
+            </button>
+          )}
 
-          {role === 'ADMIN' && (
+          {allowUploadCsv && (
             <button
               type="button"
               onClick={onOpenCsvModal}
@@ -712,7 +746,7 @@ export function DevicesView({
               )}
             </button>
 
-            {role === 'ADMIN' && (
+            {allowEditWifi && (
               <button
                 type="button"
                 onClick={() => {
@@ -743,7 +777,7 @@ export function DevicesView({
         </div>
 
         {/* ADMIN-only Inline Edit Panel */}
-        {role === 'ADMIN' && editingWifi && (
+        {allowEditWifi && editingWifi && (
           <form
             onSubmit={handleSaveCommonWifiSubmit}
             className="mt-2.5 grid grid-cols-1 gap-2.5 border-t border-indigo-200/80 pt-2.5 sm:grid-cols-12 sm:items-end"
@@ -1002,75 +1036,79 @@ export function DevicesView({
             </button>
           </div>
 
-          <div ref={exportMenuRef} className="relative">
-            <button
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={exportMenuOpen}
-              onClick={() => setExportMenuOpen((v) => !v)}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-            >
-              <Download className="h-3.5 w-3.5 text-slate-600" />
-              내보내기
-              <ChevronDown
-                className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
-                  exportMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
+          {allowExport && (
+            <>
+              <div ref={exportMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={exportMenuOpen}
+                  onClick={() => setExportMenuOpen((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-600" />
+                  내보내기
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                      exportMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
 
-            {exportMenuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 z-20 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    handleDownloadExcel();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
-                >
-                  <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
-                  <span>엑셀 다운로드 (.xlsx)</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    handleDownloadCsv();
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
-                >
-                  <Download className="h-4 w-4 shrink-0 text-slate-500" />
-                  <span>CSV 다운로드 (.csv)</span>
-                </button>
-                <div className="my-1 border-t border-slate-100" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={handlePrintDevices}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-900"
-                >
-                  <Printer className="h-4 w-4 shrink-0 text-blue-600" />
-                  <span>PDF / 인쇄 (A4 가로)</span>
-                </button>
+                {exportMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-20 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleDownloadExcel();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-900"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>엑셀 다운로드 (.xlsx)</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleDownloadCsv();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900"
+                    >
+                      <Download className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span>CSV 다운로드 (.csv)</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handlePrintDevices}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-blue-50 hover:text-blue-900"
+                    >
+                      <Printer className="h-4 w-4 shrink-0 text-blue-600" />
+                      <span>PDF / 인쇄 (A4 가로)</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <button
-            type="button"
-            onClick={handlePrintDevices}
-            title="A4 가로 인쇄 또는 PDF로 저장"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Printer className="h-3.5 w-3.5 text-slate-600" />
-            인쇄 / PDF
-          </button>
+              <button
+                type="button"
+                onClick={handlePrintDevices}
+                title="A4 가로 인쇄 또는 PDF로 저장"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <Printer className="h-3.5 w-3.5 text-slate-600" />
+                인쇄 / PDF
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -1355,13 +1393,18 @@ export function DevicesView({
                   <button
                     type="button"
                     onClick={() => onOpenIpEdit(d)}
+                    title={
+                      isAdminMaster
+                        ? '무선 IP 및 기기 마스터 정보 수정'
+                        : '기기 상태 · 구성품 · 비고 체크 (마스터 정보 잠금)'
+                    }
                     className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
                     <Edit3 className="h-3 w-3" />
-                    수정
+                    {isAdminMaster ? '수정' : '상태 체크'}
                   </button>
 
-                  {canSwap && (
+                  {allowSwap && canSwap && (
                     <button
                       type="button"
                       onClick={() => onOpenSwapModal(d)}

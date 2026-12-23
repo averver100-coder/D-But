@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { Check, Copy, Edit3, Wifi, X } from 'lucide-react';
-import { DeviceRecord, IpAnomaly } from '../types';
+import { DeviceRecord, IpAnomaly, UserRole } from '../types';
 import { getDisplayDeviceId, isUnassignedDeviceId } from '../utils/gradeClassSort';
+import { canEditDeviceMasterFields } from '../utils/permissions';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DeviceDetailModalProps {
+  role: UserRole;
   device: DeviceRecord | null;
   anomalies?: IpAnomaly[];
   commonWifiId: string;
@@ -15,6 +17,7 @@ interface DeviceDetailModalProps {
 }
 
 export function DeviceDetailModal({
+  role,
   device,
   anomalies,
   commonWifiId,
@@ -24,6 +27,7 @@ export function DeviceDetailModal({
   onOpenIpEdit,
 }: DeviceDetailModalProps) {
   const [copied, setCopied] = useState(false);
+  const allowMasterEdit = canEditDeviceMasterFields(role);
 
   if (!device) return null;
 
@@ -201,7 +205,7 @@ export function DeviceDetailModal({
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             <Edit3 className="h-3.5 w-3.5" />
-            IP · 기기 정보 수정
+            {allowMasterEdit ? 'IP · 기기 정보 수정' : '상태 · 구성품 · 비고 체크'}
           </button>
           <button
             type="button"

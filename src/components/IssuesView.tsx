@@ -7,8 +7,9 @@ import {
   Search,
   Wrench,
 } from 'lucide-react';
-import { DeviceRecord, IssueRecord, IssueStatus } from '../types';
+import { DeviceRecord, IssueRecord, IssueStatus, UserRole } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
+import { canSwapDevice } from '../utils/permissions';
 import {
   FrequentSymptom,
   normalizeSymptomDisplayText,
@@ -17,6 +18,7 @@ import {
 } from './SymptomQuickPicker';
 
 interface IssuesViewProps {
+  role: UserRole;
   issues: IssueRecord[];
   devices: DeviceRecord[];
   spareCount: number;
@@ -26,6 +28,7 @@ interface IssuesViewProps {
 }
 
 export function IssuesView({
+  role,
   issues,
   devices,
   spareCount,
@@ -33,6 +36,7 @@ export function IssuesView({
   onUpdateIssue,
   onOpenSwapModal,
 }: IssuesViewProps) {
+  const allowSwap = canSwapDevice(role);
   const [statusFilter, setStatusFilter] = useState<'ALL' | IssueStatus>('ALL');
   const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -117,7 +121,9 @@ export function IssuesView({
         <div>
           <h1 className="text-lg font-bold text-slate-900">이슈 및 수리 관리</h1>
           <p className="text-xs text-slate-500">
-            접수 → 수리중 → 완료 흐름을 추적하고, 고장 기기는 즉시 예비 기기로 승계 교체할 수 있습니다.
+            {allowSwap
+              ? '접수 → 수리중 → 완료 흐름을 추적하고, 고장 기기는 즉시 예비 기기로 승계 교체할 수 있습니다.'
+              : '기기 고장·파손 이슈를 접수하고 수리 진행 상태와 조치 메모를 기록할 수 있습니다.'}
           </p>
         </div>
 
@@ -234,7 +240,7 @@ export function IssuesView({
                     </p>
                   </div>
 
-                  {isOpen && dev && dev.location === '교실' && (
+                  {allowSwap && isOpen && dev && dev.location === '교실' && (
                     <button
                       type="button"
                       disabled={spareCount === 0}

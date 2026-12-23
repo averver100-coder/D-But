@@ -36,6 +36,17 @@ import {
 import { detectFleetIpAnomalies } from './utils/ipValidation';
 import { buildClassSummaries } from './utils/classAggregator';
 import { resolveStudentEmailDomain } from './utils/emailDomain';
+import {
+  canCreateOrDeleteDevice,
+  canEditDeviceMasterFields,
+  canManageAdmin,
+  canManageStudents,
+  canSwapDevice,
+  canUploadCsv,
+  isClassInUserScope,
+  isDeviceInUserScope,
+  isStatusAllowedForRole,
+} from './utils/permissions';
 import { LoginView } from './components/LoginView';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { Footer } from './components/Footer';
@@ -406,6 +417,106 @@ export default function App() {
     return classSummaries.find((c) => c.key === key) ?? null;
   }, [session, classSummaries]);
 
+  const scopedDevices = useMemo(() => {
+    if (!data || !session) return [];
+    if (session.role === 'ADMIN') return data.devices;
+    return data.devices.filter((d) => isDeviceInUserScope(session, d));
+  }, [data, session]);
+
+  const scopedClassSummaries = useMemo(() => {
+    if (!session) return [];
+    if (session.role === 'ADMIN') return classSummaries;
+    return classSummaries.filter((c) => isClassInUserScope(session, c.grade, c.classNum));
+  }, [session, classSummaries]);
+
+  const scopedStudents = useMemo(() => {
+    if (!data || !session) return [];
+    if (session.role === 'ADMIN') return data.students;
+    return data.students.filter((s) => isClassInUserScope(session, s.grade, s.classNum));
+  }, [data, session]);
+
+  const scopedIssues = useMemo(() => {
+    if (!data || !session) return [];
+    if (session.role === 'ADMIN') return data.issues;
+    const allowedDeviceIds = new Set(scopedDevices.map((d) => d.deviceId));
+    return data.issues.filter((iss) => allowedDeviceIds.has(iss.deviceId));
+  }, [data, session, scopedDevices]);
+
+  const scopedDashboardData = useMemo<AppDataSnapshot | null>(() => {
+    if (!data || !session) return null;
+    if (session.role === 'ADMIN' || (session.role === 'TUTOR' && session.grade == null)) {
+      return data;
+    }
+    return {
+      ...data,
+      devices: scopedDevices,
+      students: scopedStudents,
+      issues: scopedIssues,
+    };
+  }, [data, session, scopedDevices, scopedStudents, scopedIssues]);
+
+  const requireAdminOrReject = useCallback(
+    (actionLabel: string): boolean => {
+      if (!session || session.role !== 'ADMIN') {
+        showToast('error', `${actionLabel} 작업은 최고관리자만 수행할 수 있습니다.`);
+        return false;
+      }
+      return true;
+    },
+    [session, showToast]
+  );
+
+  const handleOpenDeviceDetail = useCallback(
+    (device: DeviceRecord) => {
+      if (!isDeviceInUserScope(session, device)) {
+        showToast('error', '담당 범위에 속하지 않은 기기에는 접근할 수 없습니다.');
+        return;
+      }
+      setDetailTarget(device);
+    },
+    [session, showToast]
+  );
+
+  const handleOpenDeviceEditor = useCallback(
+    (device: DeviceRecord) => {
+      if (!isDeviceInUserScope(session, device)) {
+        showToast('error', '담당 범위에 속하지 않은 기기는 수정할 수 없습니다.');
+        return;
+      }
+      setCreateDeviceOpen(false);
+      setIpEditTarget(device);
+    },
+    [session, showToast]
+  );
+
+  const handleOpenCreateDeviceModal = useCallback(() => {
+    if (!session || !canCreateOrDeleteDevice(session.role)) {
+      showToast('error', '기기 신규 등록은 최고관리자만 가능합니다.');
+      return;
+    }
+    setIpEditTarget(null);
+    setCreateDeviceOpen(true);
+  }, [session, showToast]);
+
+  const handleOpenSwapModalGuarded = useCallback(
+    (device: DeviceRecord) => {
+      if (!session || !canSwapDevice(session.role)) {
+        showToast('error', '예비 기기 승계 교체는 최고관리자만 가능합니다.');
+        return;
+      }
+      setSwapTarget(device);
+    },
+    [session, showToast]
+  );
+
+  const handleOpenCsvModalGuarded = useCallback(() => {
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', 'CSV 일괄 업로드는 최고관리자만 가능합니다.');
+      return;
+    }
+    setCsvModalOpen(true);
+  }, [session, showToast]);
+
   // Copy device IP (+ email if present) + common Wi-Fi ID/PW
   const handleCopyNetwork = useCallback(
     async (device: DeviceRecord) => {
@@ -466,7 +577,10 @@ export default function App() {
     components?: DeviceComponents;
     note: string;
   }) => {
-    if (!session) return;
+    if (!session || !canCreateOrDeleteDevice(session.role)) {
+      showToast('error', '기기 신규 등록은 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.createDevice(session, params);
       setData(snap);
@@ -496,19 +610,69 @@ export default function App() {
     modelName?: string;
     location?: DeviceLocation;
     status?: DeviceStatus;
+    components?: DeviceComponents;
     studentId?: string;
     studentName?: string;
     email?: string;
     enrollmentStatus?: string;
     note: string;
   }) => {
-    if (!session) return;
+    if (!session || !canEditDeviceMasterFields(session.role)) {
+      showToast('error', '기기 마스터 정보 및 무선 IP 수정은 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
-      const snap = await gasApi.updateDeviceNetwork(session, params);
+      const existingDevice = data?.devices.find((d) => d.deviceId === params.deviceId);
+      const { components, ...networkParams } = params;
+      let snap = await gasApi.updateDeviceNetwork(session, networkParams);
+      if (
+        components &&
+        existingDevice &&
+        (components.pen !== existingDevice.components.pen ||
+          components.case !== existingDevice.components.case ||
+          components.charger !== existingDevice.components.charger ||
+          (components.handedOut !== false) !== (existingDevice.components.handedOut !== false))
+      ) {
+        snap = await gasApi.updateDeviceStatus(session, {
+          deviceId: params.deviceId,
+          components,
+        });
+      }
       setData(snap);
       showToast('success', `${params.deviceId} 무선 IP 및 기기 정보가 저장되었습니다.`);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '저장 실패');
+      throw err;
+    }
+  };
+
+  const handleSaveDeviceStatusCheck = async (params: {
+    deviceId: string;
+    status: DeviceStatus;
+    components: DeviceComponents;
+    note: string;
+  }) => {
+    if (!session) return;
+    const target = data?.devices.find((d) => d.deviceId === params.deviceId);
+    if (!target || !isDeviceInUserScope(session, target)) {
+      showToast('error', '담당 범위에 속하지 않은 기기의 상태는 변경할 수 없습니다.');
+      throw new Error('권한 범위를 벗어난 요청입니다.');
+    }
+    if (!isStatusAllowedForRole(session.role, params.status, target.status)) {
+      showToast('error', '선택한 기기 상태는 최고관리자만 변경할 수 있습니다.');
+      throw new Error('허용되지 않은 기기 상태입니다.');
+    }
+    try {
+      const snap = await gasApi.updateDeviceStatus(session, {
+        deviceId: params.deviceId,
+        status: params.status,
+        components: params.components,
+        note: params.note,
+      });
+      setData(snap);
+      showToast('success', `${params.deviceId} 상태 · 구성품 · 비고가 저장되었습니다.`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '상태 저장 실패');
       throw err;
     }
   };
@@ -518,6 +682,10 @@ export default function App() {
     key: 'pen' | 'case' | 'charger' | 'handedOut'
   ) => {
     if (!session) return;
+    if (!isDeviceInUserScope(session, device)) {
+      showToast('error', '담당 학급 기기만 구성품 체크를 변경할 수 있습니다.');
+      return;
+    }
     const nextComponents: DeviceComponents = {
       ...device.components,
       [key]: key === 'handedOut' ? !(device.components.handedOut !== false) : !device.components[key],
@@ -538,7 +706,10 @@ export default function App() {
     spareDeviceId: string;
     reason: string;
   }) => {
-    if (!session) return;
+    if (!session || !canSwapDevice(session.role)) {
+      showToast('error', '예비 기기 승계 교체는 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.swapDevice(session, params);
       setData(snap);
@@ -564,6 +735,10 @@ export default function App() {
     }[];
   }) => {
     if (!session) return;
+    if (!isClassInUserScope(session, params.grade, params.classNum)) {
+      showToast('error', '담당 범위에 속하지 않은 학급의 점검 기록은 저장할 수 없습니다.');
+      return;
+    }
     try {
       const snap = await gasApi.recordInspection(session, params);
       setData(snap);
@@ -583,6 +758,16 @@ export default function App() {
     linkedCharger?: ChargerRecord;
   }) => {
     if (!session) return;
+    if (
+      !isClassInUserScope(
+        session,
+        params.classSummary.grade,
+        params.classSummary.classNum
+      )
+    ) {
+      showToast('error', '담당 범위에 속하지 않은 학급의 충전함 상태는 저장할 수 없습니다.');
+      throw new Error('권한 범위를 벗어난 요청입니다.');
+    }
     try {
       // 1) 충전함 전용 점검 이력(deviceId: '') 기록 — 학생 기기 상태/메모 오염 없이 반별 충전함 상태 및 점검일 즉시 반영
       let snap = await gasApi.recordInspection(session, {
@@ -626,6 +811,11 @@ export default function App() {
     actionMemo = ''
   ) => {
     if (!session) return;
+    const target = data?.devices.find((d) => d.deviceId === deviceId);
+    if (target && !isDeviceInUserScope(session, target)) {
+      showToast('error', '담당 범위에 속하지 않은 기기의 이슈는 접수할 수 없습니다.');
+      throw new Error('권한 범위를 벗어난 요청입니다.');
+    }
     try {
       const snap = await gasApi.createIssue(session, { deviceId, symptom, actionMemo });
       setData(snap);
@@ -642,6 +832,14 @@ export default function App() {
     actionMemo: string
   ) => {
     if (!session) return;
+    const targetIssue = data?.issues.find((i) => i.id === id);
+    const targetDev = targetIssue
+      ? data?.devices.find((d) => d.deviceId === targetIssue.deviceId)
+      : undefined;
+    if (targetDev && !isDeviceInUserScope(session, targetDev)) {
+      showToast('error', '담당 범위에 속하지 않은 이슈는 수정할 수 없습니다.');
+      return;
+    }
     try {
       const snap = await gasApi.updateIssue(session, { id, status, actionMemo });
       setData(snap);
@@ -660,7 +858,9 @@ export default function App() {
     pin?: string;
     clearPin?: boolean;
   }) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('계정 관리')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.upsertUser(session, user);
       setData(snap);
@@ -673,7 +873,9 @@ export default function App() {
   };
 
   const handleResetPin = async (targetName: string, newPin: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('PIN 초기화')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.resetUserPin(session, targetName, newPin);
       setData(snap);
@@ -691,7 +893,7 @@ export default function App() {
   };
 
   const handleToggleUserStatus = async (targetName: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('계정 상태 변경')) return;
     try {
       const snap = await gasApi.toggleUserStatus(session, targetName);
       setData(snap);
@@ -709,7 +911,7 @@ export default function App() {
   };
 
   const handleDeleteUser = async (targetName: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('계정 삭제')) return;
     try {
       const snap = await gasApi.deleteUser(session, targetName);
       setData(snap);
@@ -721,7 +923,9 @@ export default function App() {
   };
 
   const handleUpsertDeviceModel = async (model: DeviceModelRecord) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('기기 모델 관리')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.upsertDeviceModel(session, model);
       setData(snap);
@@ -733,7 +937,7 @@ export default function App() {
   };
 
   const handleDeleteDeviceModel = async (modelId: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('기기 모델 삭제')) return;
     try {
       const snap = await gasApi.deleteDeviceModel(session, modelId);
       setData(snap);
@@ -747,7 +951,9 @@ export default function App() {
     assignments: { grade: number; modelId: string }[];
     syncComponents?: boolean;
   }) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('학년별 기기 모델 지정')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const res = await gasApi.bulkAssignDeviceModelsByGrade(session, params);
       setData(res.snapshot);
@@ -767,7 +973,9 @@ export default function App() {
   const handleUpsertCharger = async (
     charger: ChargerRecord & { originalChargerId?: string }
   ) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('충전함 마스터 수정')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.upsertCharger(session, charger);
       setData(snap);
@@ -779,7 +987,9 @@ export default function App() {
   };
 
   const handleBulkUpsertChargers = async (chargers: ChargerRecord[]) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('충전함 일괄 등록')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const res = await gasApi.bulkUpsertChargers(session, chargers);
       setData(res.snapshot);
@@ -794,7 +1004,7 @@ export default function App() {
   };
 
   const handleDeleteCharger = async (chargerId: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('충전함 삭제')) return;
     try {
       const snap = await gasApi.deleteCharger(session, chargerId);
       setData(snap);
@@ -808,7 +1018,10 @@ export default function App() {
     added: DeviceRecord[];
     modified: DeviceRecord[];
   }) => {
-    if (!session) return;
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', 'CSV 일괄 업로드는 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.applyCsvDiff(session, params);
       setData(snap);
@@ -823,7 +1036,7 @@ export default function App() {
   };
 
   const handleRollover = async () => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('학년도 전환')) return;
     try {
       const snap = await gasApi.rolloverAcademicYear(session);
       setData(snap);
@@ -837,7 +1050,7 @@ export default function App() {
   };
 
   const handleManualBackup = async () => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('수동 백업')) return;
     try {
       const res = await gasApi.runManualBackup(session);
       setData(res.snapshot);
@@ -848,7 +1061,7 @@ export default function App() {
   };
 
   const handleUpdateConfig = async (key: string, value: string) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('시스템 설정 변경')) return;
     try {
       const snap = await gasApi.updateConfig(session, key, value);
       setData(snap);
@@ -889,7 +1102,9 @@ export default function App() {
     distributionMode: DistributionMode;
     classSettings: ClassSettingRecord[];
   }) => {
-    if (!session) return;
+    if (!session || !requireAdminOrReject('배부 정책 변경')) {
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.saveDistributionPolicy(session, params);
       setData(snap);
@@ -908,7 +1123,10 @@ export default function App() {
     originalStudentId?: string;
     student: Omit<StudentRecord, 'statusUpdatedAt'>;
   }) => {
-    if (!session) return;
+    if (!session || !canManageStudents(session.role)) {
+      showToast('error', '학생 명렬표 수정 및 등록은 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.upsertStudent(session, params);
       setData(snap);
@@ -929,7 +1147,10 @@ export default function App() {
     status: EnrollmentStatus;
     note?: string;
   }) => {
-    if (!session) return;
+    if (!session || !canManageStudents(session.role)) {
+      showToast('error', '학생 학적(재학·전출·자퇴) 변경은 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const snap = await gasApi.updateStudentStatus(session, params);
       setData(snap);
@@ -950,7 +1171,10 @@ export default function App() {
     classShiftMap: Record<string, number>;
     graduateThirdGrade: boolean;
   }) => {
-    if (!session) return;
+    if (!session || !canManageStudents(session.role)) {
+      showToast('error', '신학기 마법사는 최고관리자만 실행할 수 있습니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
     try {
       const res = await gasApi.runNewSemesterWizard(session, params);
       setData(res.snapshot);
@@ -1147,17 +1371,18 @@ export default function App() {
                   onCopyNetwork={handleCopyNetwork}
                   onCopyCommonWifi={handleCopyCommonWifi}
                   onToggleComponent={handleToggleComponent}
-                  onOpenIpEdit={setIpEditTarget}
+                  onOpenIpEdit={handleOpenDeviceEditor}
                   onReportIssue={(deviceId, symptom) =>
                     handleCreateIssue(deviceId, symptom)
                   }
                 />
               )}
 
-              {safeActiveTab === 'dashboard' && session.role !== 'TEACHER' && (
+              {safeActiveTab === 'dashboard' && session.role !== 'TEACHER' && scopedDashboardData && (
                 <DashboardView
-                  data={data}
-                  classSummaries={classSummaries}
+                  role={session.role}
+                  data={scopedDashboardData}
+                  classSummaries={scopedClassSummaries}
                   anomalyMap={anomalyMap}
                   onGoInspectClass={(grade, classNum) => {
                     setInspectClassKey(`${grade}-${classNum}`);
@@ -1169,14 +1394,15 @@ export default function App() {
                     setDevicesQuery(query);
                     setActiveTab('devices');
                   }}
-                  onOpenSwapModal={setSwapTarget}
-                  onOpenIpEdit={setIpEditTarget}
+                  onOpenSwapModal={handleOpenSwapModalGuarded}
+                  onOpenIpEdit={handleOpenDeviceEditor}
                 />
               )}
 
               {safeActiveTab === 'inspection' && session.role !== 'TEACHER' && (
                 <InspectionView
-                  classSummaries={classSummaries}
+                  role={session.role}
+                  classSummaries={scopedClassSummaries}
                   chargers={data.chargers}
                   inspections={data.inspections}
                   initialClassKey={inspectClassKey}
@@ -1188,26 +1414,27 @@ export default function App() {
                   onQuickSaveChargerStatus={handleQuickSaveChargerStatus}
                   onCopyNetwork={handleCopyNetwork}
                   onCopyCommonWifi={handleCopyCommonWifi}
-                  onOpenIpEdit={setIpEditTarget}
-                  onOpenSwapModal={setSwapTarget}
+                  onOpenIpEdit={handleOpenDeviceEditor}
+                  onOpenSwapModal={handleOpenSwapModalGuarded}
                 />
               )}
 
               {safeActiveTab === 'issues' && session.role !== 'TEACHER' && (
                 <IssuesView
-                  issues={data.issues}
-                  devices={data.devices}
+                  role={session.role}
+                  issues={scopedIssues}
+                  devices={scopedDevices}
                   spareCount={spareDevices.length}
                   onCreateIssue={handleCreateIssue}
                   onUpdateIssue={handleUpdateIssue}
-                  onOpenSwapModal={setSwapTarget}
+                  onOpenSwapModal={handleOpenSwapModalGuarded}
                 />
               )}
 
               {safeActiveTab === 'devices' && session.role !== 'TEACHER' && (
                 <DevicesView
                   role={session.role}
-                  devices={data.devices}
+                  devices={scopedDevices}
                   anomalyMap={anomalyMap}
                   commonWifiId={commonWifiId}
                   commonWifiPw={commonWifiPw}
@@ -1216,22 +1443,16 @@ export default function App() {
                   onCopyNetwork={handleCopyNetwork}
                   onCopyCommonWifi={handleCopyCommonWifi}
                   onSaveCommonWifi={handleSaveCommonWifi}
-                  onOpenDetail={setDetailTarget}
-                  onOpenCreateDevice={() => {
-                    setIpEditTarget(null);
-                    setCreateDeviceOpen(true);
-                  }}
-                  onOpenIpEdit={(dev) => {
-                    setCreateDeviceOpen(false);
-                    setIpEditTarget(dev);
-                  }}
-                  onOpenSwapModal={setSwapTarget}
-                  onOpenCsvModal={() => setCsvModalOpen(true)}
+                  onOpenDetail={handleOpenDeviceDetail}
+                  onOpenCreateDevice={handleOpenCreateDeviceModal}
+                  onOpenIpEdit={handleOpenDeviceEditor}
+                  onOpenSwapModal={handleOpenSwapModalGuarded}
+                  onOpenCsvModal={handleOpenCsvModalGuarded}
                   onNotify={showToast}
                 />
               )}
 
-              {safeActiveTab === 'admin' && session.role === 'ADMIN' && (
+              {safeActiveTab === 'admin' && canManageAdmin(session.role) && (
                 <AdminPanelView
                   data={data}
                   onRefreshData={handleRefreshData}
@@ -1246,7 +1467,7 @@ export default function App() {
                   onUpsertCharger={handleUpsertCharger}
                   onBulkUpsertChargers={handleBulkUpsertChargers}
                   onDeleteCharger={handleDeleteCharger}
-                  onOpenCsvModal={() => setCsvModalOpen(true)}
+                  onOpenCsvModal={handleOpenCsvModalGuarded}
                   onRollover={handleRollover}
                   onManualBackup={handleManualBackup}
                   onUpdateConfig={handleUpdateConfig}
@@ -1272,47 +1493,54 @@ export default function App() {
         onSuccess={handleLoginSuccess}
       />
 
-      <DeviceDetailModal
-        device={detailTarget}
-        anomalies={detailTarget ? anomalyMap.get(detailTarget.deviceId) : undefined}
-        commonWifiId={commonWifiId}
-        commonWifiPw={commonWifiPw}
-        onClose={() => setDetailTarget(null)}
-        onCopyNetwork={handleCopyNetwork}
-        onOpenIpEdit={(dev) => {
-          setCreateDeviceOpen(false);
-          setIpEditTarget(dev);
-        }}
-      />
+      {session && (
+        <DeviceDetailModal
+          role={session.role}
+          device={detailTarget}
+          anomalies={detailTarget ? anomalyMap.get(detailTarget.deviceId) : undefined}
+          commonWifiId={commonWifiId}
+          commonWifiPw={commonWifiPw}
+          onClose={() => setDetailTarget(null)}
+          onCopyNetwork={handleCopyNetwork}
+          onOpenIpEdit={handleOpenDeviceEditor}
+        />
+      )}
 
-      <IpEditModal
-        device={ipEditTarget}
-        createOpen={createDeviceOpen}
-        allDevices={data?.devices ?? []}
-        deviceModels={data?.deviceModels ?? []}
-        commonWifiId={commonWifiId}
-        commonWifiPw={commonWifiPw}
-        studentEmailDomain={studentEmailDomain}
-        onClose={() => {
-          setIpEditTarget(null);
-          setCreateDeviceOpen(false);
-        }}
-        onSave={handleSaveIpEdit}
-        onCreate={handleCreateDevice}
-      />
+      {session && (
+        <IpEditModal
+          role={session.role}
+          device={ipEditTarget}
+          createOpen={canCreateOrDeleteDevice(session.role) && createDeviceOpen}
+          allDevices={data?.devices ?? []}
+          deviceModels={data?.deviceModels ?? []}
+          commonWifiId={commonWifiId}
+          commonWifiPw={commonWifiPw}
+          studentEmailDomain={studentEmailDomain}
+          onClose={() => {
+            setIpEditTarget(null);
+            setCreateDeviceOpen(false);
+          }}
+          onSave={handleSaveIpEdit}
+          onSaveStatusOnly={handleSaveDeviceStatusCheck}
+          onCreate={handleCreateDevice}
+        />
+      )}
 
-      <DeviceSwapModal
-        sourceDevice={swapTarget}
-        spareDevices={spareDevices}
-        commonWifiId={commonWifiId}
-        onClose={() => setSwapTarget(null)}
-        onConfirmSwap={handleConfirmSwap}
-      />
+      {session && canSwapDevice(session.role) && (
+        <DeviceSwapModal
+          sourceDevice={swapTarget}
+          spareDevices={spareDevices}
+          commonWifiId={commonWifiId}
+          onClose={() => setSwapTarget(null)}
+          onConfirmSwap={handleConfirmSwap}
+        />
+      )}
 
       {session && session.role !== 'TEACHER' && (
         <StudentRosterModal
+          role={session.role}
           open={studentRosterOpen}
-          students={data?.students ?? []}
+          students={scopedStudents}
           onClose={() => setStudentRosterOpen(false)}
           onUpsertStudent={handleUpsertStudent}
           onUpdateStudentStatus={handleUpdateStudentStatus}
@@ -1320,7 +1548,7 @@ export default function App() {
         />
       )}
 
-      {session?.role === 'ADMIN' && (
+      {session && canUploadCsv(session.role) && (
         <CsvUploadModal
           open={csvModalOpen}
           existingDevices={data?.devices ?? []}

@@ -18,11 +18,13 @@ import {
   DeviceStatus,
   InspectionRecord,
   IpAnomaly,
+  UserRole,
 } from '../types';
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import { ChargerOverviewPanel } from './ChargerOverviewPanel';
 import { compareGradeClass, getDisplayDeviceId } from '../utils/gradeClassSort';
+import { canEditDeviceMasterFields, canSwapDevice } from '../utils/permissions';
 import {
   FrequentSymptom,
   hasSymptomInText,
@@ -37,6 +39,7 @@ interface InspectionDraft {
 }
 
 interface InspectionViewProps {
+  role: UserRole;
   classSummaries: ClassSummary[];
   chargers: ChargerRecord[];
   inspections: InspectionRecord[];
@@ -78,6 +81,7 @@ const HARDWARE_FAULT_SYMPTOMS: FrequentSymptom[] = [
 ];
 
 export function InspectionView({
+  role,
   classSummaries,
   chargers,
   inspections,
@@ -93,6 +97,8 @@ export function InspectionView({
   onOpenIpEdit,
   onOpenSwapModal,
 }: InspectionViewProps) {
+  const allowMasterEdit = canEditDeviceMasterFields(role);
+  const allowSwap = canSwapDevice(role);
   const targetClassSummaries = useMemo(
     () =>
       classSummaries
@@ -753,9 +759,9 @@ export function InspectionView({
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
-                    수정
+                    {allowMasterEdit ? '수정' : '상태·비고'}
                   </button>
-                  {isFaulty && (
+                  {allowSwap && isFaulty && (
                     <button
                       type="button"
                       disabled={spareCount === 0}

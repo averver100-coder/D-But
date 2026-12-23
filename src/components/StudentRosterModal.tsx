@@ -10,15 +10,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { EnrollmentStatus, StudentRecord } from '../types';
+import { EnrollmentStatus, StudentRecord, UserRole } from '../types';
 import {
   compareByGradeClassNoName,
   compareGradeClassKey,
 } from '../utils/gradeClassSort';
 import { matchKoreanName } from '../utils/koreanChosung';
 import { formatShortDate } from '../utils/classAggregator';
+import { canManageStudents } from '../utils/permissions';
 
 interface StudentRosterModalProps {
+  role: UserRole;
   open: boolean;
   students: StudentRecord[];
   onClose: () => void;
@@ -41,6 +43,7 @@ interface StudentRosterModalProps {
 type ModalSubMode = 'list' | 'add' | 'wizard';
 
 export function StudentRosterModal({
+  role,
   open,
   students,
   onClose,
@@ -48,6 +51,7 @@ export function StudentRosterModal({
   onUpdateStudentStatus,
   onRunNewSemesterWizard,
 }: StudentRosterModalProps) {
+  const canManage = canManageStudents(role);
   const [subMode, setSubMode] = useState<ModalSubMode>('list');
   const [query, setQuery] = useState('');
   const [gradeFilter, setGradeFilter] = useState<string>('ALL');
@@ -149,6 +153,7 @@ export function StudentRosterModal({
   if (!open) return null;
 
   const startEdit = (s: StudentRecord) => {
+    if (!canManage) return;
     setEditingId(s.studentId);
     setEditGrade(s.grade);
     setEditClass(s.classNum);
@@ -160,7 +165,7 @@ export function StudentRosterModal({
   };
 
   const handleSaveEdit = async (original: StudentRecord) => {
-    if (!editName.trim() || !editStudentId.trim()) return;
+    if (!canManage || !editName.trim() || !editStudentId.trim()) return;
     setSavingEdit(true);
     try {
       await onUpsertStudent({
@@ -183,7 +188,7 @@ export function StudentRosterModal({
 
   const handleAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!addName.trim() || !addStudentId.trim()) return;
+    if (!canManage || !addName.trim() || !addStudentId.trim()) return;
     setSavingAdd(true);
     try {
       await onUpsertStudent({
@@ -206,7 +211,7 @@ export function StudentRosterModal({
   };
 
   const handleConfirmStatusChange = async () => {
-    if (!statusPrompt) return;
+    if (!canManage || !statusPrompt) return;
     setBusyStudentId(statusPrompt.student.studentId);
     try {
       await onUpdateStudentStatus({
@@ -223,6 +228,7 @@ export function StudentRosterModal({
   };
 
   const handleRestore = async (s: StudentRecord) => {
+    if (!canManage) return;
     setBusyStudentId(s.studentId);
     try {
       await onUpdateStudentStatus({
@@ -236,6 +242,7 @@ export function StudentRosterModal({
   };
 
   const handleRunWizard = async () => {
+    if (!canManage) return;
     setRunningWizard(true);
     try {
       await onRunNewSemesterWizard({
@@ -271,12 +278,21 @@ export function StudentRosterModal({
               <Users className="h-5 w-5" />
             </div>
             <div>
-              <h2
-                id="student-roster-title"
-                className="text-base font-bold text-slate-900 sm:text-lg"
-              >
-                학생 명렬표 관리 · 전입·전출·자퇴 상태 센터
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="student-roster-title"
+                  className="text-base font-bold text-slate-900 sm:text-lg"
+                >
+                  {canManage
+                    ? '학생 명렬표 관리 · 전입·전출·자퇴 상태 센터'
+                    : '학생 명렬표 조회'}
+                </h2>
+                {!canManage && (
+                  <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                    조회 전용
+                  </span>
+                )}
+              </div>
               <p className="mt-0.5 text-xs text-slate-600 tabular-nums">
                 <strong className="font-semibold text-emerald-700">재학 {counts.active}명</strong>
                 <span aria-hidden="true" className="mx-1.5 text-slate-300">·</span>
@@ -290,31 +306,35 @@ export function StudentRosterModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSubMode(subMode === 'add' ? 'list' : 'add')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                subMode === 'add'
-                  ? 'bg-blue-700 text-white'
-                  : 'bg-slate-900 text-white hover:bg-slate-800'
-              }`}
-            >
-              <UserPlus className="h-3.5 w-3.5" />
-              + 전입생 추가
-            </button>
+            {canManage && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSubMode(subMode === 'add' ? 'list' : 'add')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    subMode === 'add'
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-slate-900 text-white hover:bg-slate-800'
+                  }`}
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  + 전입생 추가
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setSubMode(subMode === 'wizard' ? 'list' : 'wizard')}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                subMode === 'wizard'
-                  ? 'border-blue-700 bg-blue-50 text-blue-800'
-                  : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              신학기 마법사
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setSubMode(subMode === 'wizard' ? 'list' : 'wizard')}
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    subMode === 'wizard'
+                      ? 'border-blue-700 bg-blue-50 text-blue-800'
+                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  신학기 마법사
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -328,7 +348,7 @@ export function StudentRosterModal({
         </div>
 
         {/* Optional Sub-Panel: + 전입생 추가 */}
-        {subMode === 'add' && (
+        {canManage && subMode === 'add' && (
           <form
             onSubmit={handleAddStudent}
             className="border-b border-blue-200 bg-blue-50/40 px-5 py-4 sm:px-6"
@@ -432,7 +452,7 @@ export function StudentRosterModal({
         )}
 
         {/* Optional Sub-Panel: 신학기 마법사 (학년 진급·반 변경 일괄 정리) */}
-        {subMode === 'wizard' && (
+        {canManage && subMode === 'wizard' && (
           <div className="border-b border-amber-200 bg-amber-50/40 px-5 py-4 sm:px-6 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -611,7 +631,7 @@ export function StudentRosterModal({
         </div>
 
         {/* Quick Status Transition Confirmation Strip */}
-        {statusPrompt && (
+        {canManage && statusPrompt && (
           <div className="flex flex-col gap-2.5 border-b border-red-200 bg-red-50/70 px-5 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <div className="text-xs text-red-900">
               <strong>
@@ -664,12 +684,12 @@ export function StudentRosterModal({
                   <th className="px-4 py-3">학번</th>
                   <th className="px-4 py-3">학적 상태</th>
                   <th className="px-4 py-3">비고 / 처리일시</th>
-                  <th className="px-4 py-3 text-right">관리</th>
+                  {canManage && <th className="px-4 py-3 text-right">관리</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredStudents.map((s) => {
-                  const isEditing = editingId === s.studentId;
+                  const isEditing = canManage && editingId === s.studentId;
                   const isInactive = s.status !== '재학';
 
                   if (isEditing) {
@@ -795,59 +815,61 @@ export function StudentRosterModal({
                           {formatShortDate(s.statusUpdatedAt)}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(s)}
-                            className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            수정
-                          </button>
-
-                          {s.status === '재학' ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setStatusPrompt({
-                                    student: s,
-                                    targetStatus: '전출',
-                                    note: s.note || '',
-                                  })
-                                }
-                                className="h-8 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
-                              >
-                                전출
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setStatusPrompt({
-                                    student: s,
-                                    targetStatus: '자퇴',
-                                    note: s.note || '',
-                                  })
-                                }
-                                className="h-8 rounded-md border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 hover:bg-red-100"
-                              >
-                                자퇴
-                              </button>
-                            </>
-                          ) : (
+                      {canManage && (
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={busyStudentId === s.studentId}
-                              onClick={() => handleRestore(s)}
-                              className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                              onClick={() => startEdit(s)}
+                              className="inline-flex h-8 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <RotateCcw className="h-3 w-3" />
-                              복구
+                              <Edit3 className="h-3 w-3" />
+                              수정
                             </button>
-                          )}
-                        </div>
-                      </td>
+
+                            {s.status === '재학' ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStatusPrompt({
+                                      student: s,
+                                      targetStatus: '전출',
+                                      note: s.note || '',
+                                    })
+                                  }
+                                  className="h-8 rounded-md border border-amber-200 bg-amber-50 px-2.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                                >
+                                  전출
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStatusPrompt({
+                                      student: s,
+                                      targetStatus: '자퇴',
+                                      note: s.note || '',
+                                    })
+                                  }
+                                  className="h-8 rounded-md border border-red-200 bg-red-50 px-2.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                                >
+                                  자퇴
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyStudentId === s.studentId}
+                                onClick={() => handleRestore(s)}
+                                className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                복구
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -860,7 +882,15 @@ export function StudentRosterModal({
         <div className="flex items-start gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3 text-xs text-slate-600 sm:px-6">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
           <span>
-            학생 데이터는 디벗 배부·회수 이력 보존을 위해 <strong>절대 영구 삭제되지 않으며</strong>, 전출·자퇴 처리 시 비활성 상태로 전환되고 언제든 <strong>복구</strong> 버튼으로 재학 상태로 되돌릴 수 있습니다.
+            {canManage ? (
+              <>
+                학생 데이터는 디벗 배부·회수 이력 보존을 위해 <strong>절대 영구 삭제되지 않으며</strong>, 전출·자퇴 처리 시 비활성 상태로 전환되고 언제든 <strong>복구</strong> 버튼으로 재학 상태로 되돌릴 수 있습니다.
+              </>
+            ) : (
+              <>
+                디지털튜터 권한에서는 학생 명렬표 조회만 가능합니다. 전입·전출·자퇴 및 학적 수정은 최고관리자에게 요청해 주세요.
+              </>
+            )}
           </span>
         </div>
       </div>

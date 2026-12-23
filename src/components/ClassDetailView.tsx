@@ -410,10 +410,11 @@ export function ClassDetailView({
                           <button
                             type="button"
                             onClick={() => onOpenIpEdit(device)}
+                            title="기기 상태 · 구성품 · 비고 체크 (IP 및 마스터 정보 잠금)"
                             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
-                            IP 수정
+                            상태·비고 체크
                           </button>
 
                           <button

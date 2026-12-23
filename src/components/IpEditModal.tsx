@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   GripHorizontal,
   Info,
+  Lock,
   Maximize2,
   Minus,
   RotateCcw,
@@ -15,6 +16,7 @@ import {
   DeviceModelRecord,
   DeviceRecord,
   DeviceStatus,
+  UserRole,
 } from '../types';
 import { isValidIpv4 } from '../utils/ipValidation';
 import {
@@ -25,8 +27,10 @@ import {
 } from '../utils/gradeClassSort';
 import { normalizeComponents } from '../utils/deviceComponents';
 import { DEFAULT_EMAIL_DOMAIN } from '../utils/emailDomain';
+import { canEditDeviceMasterFields, STATUS_CHECK_OPTIONS } from '../utils/permissions';
 
 interface IpEditModalProps {
+  role: UserRole;
   device: DeviceRecord | null;
   createOpen?: boolean;
   allDevices: DeviceRecord[];
@@ -47,10 +51,17 @@ interface IpEditModalProps {
     modelName?: string;
     location?: DeviceLocation;
     status?: DeviceStatus;
+    components?: DeviceComponents;
     studentId?: string;
     studentName?: string;
     email?: string;
     enrollmentStatus?: string;
+    note: string;
+  }) => Promise<void>;
+  onSaveStatusOnly?: (params: {
+    deviceId: string;
+    status: DeviceStatus;
+    components: DeviceComponents;
     note: string;
   }) => Promise<void>;
   onCreate?: (params: {
@@ -192,6 +203,7 @@ function parsePreviousUserFromNote(noteText: string): ParsedPreviousUser | null 
 }
 
 export function IpEditModal({
+  role,
   device,
   createOpen = false,
   allDevices,
@@ -201,10 +213,12 @@ export function IpEditModal({
   studentEmailDomain = DEFAULT_EMAIL_DOMAIN,
   onClose,
   onSave,
+  onSaveStatusOnly,
   onCreate,
 }: IpEditModalProps) {
-  const isCreateMode = createOpen && !device;
-  const isOpen = Boolean(device) || createOpen;
+  const isMasterEditable = canEditDeviceMasterFields(role);
+  const isCreateMode = isMasterEditable && createOpen && !device;
+  const isOpen = Boolean(device) || (isMasterEditable && createOpen);
   const resolvedEmailDomain =
     (studentEmailDomain || '').trim().replace(/^@+/, '') || DEFAULT_EMAIL_DOMAIN;
 
@@ -212,6 +226,12 @@ export function IpEditModal({
   const [serial, setSerial] = useState('');
   const [location, setLocation] = useState<DeviceLocation>('교실');
   const [status, setStatus] = useState<DeviceStatus>('정상');
+  const [components, setComponents] = useState<DeviceComponents>({
+    pen: true,
+    case: true,
+    charger: true,
+    handedOut: true,
+  });
   const [grade, setGrade] = useState('1');
   const [classNum, setClassNum] = useState('1');
   const [studentNo, setStudentNo] = useState('');
@@ -240,6 +260,7 @@ export function IpEditModal({
     serial: string;
     location: DeviceLocation;
     status: DeviceStatus;
+    components: DeviceComponents;
     grade: string;
     classNum: string;
     studentNo: string;
@@ -372,6 +393,12 @@ export function IpEditModal({
       const initSerial = device.serial || '';
       const initLocation = device.location;
       const initStatus = device.status || '정상';
+      const initComponents: DeviceComponents = {
+        pen: device.components?.pen !== false,
+        case: device.components?.case !== false,
+        charger: device.components?.charger !== false,
+        handedOut: device.components?.handedOut !== false,
+      };
       const initStudentId = device.studentId || '';
       const initStudentName = device.studentName || '';
       const initEmail = device.email || '';
@@ -385,6 +412,7 @@ export function IpEditModal({
       setSerial(initSerial);
       setLocation(initLocation);
       setStatus(initStatus);
+      setComponents(initComponents);
       setStudentId(initStudentId);
       setStudentName(initStudentName);
       setEmail(initEmail);
@@ -409,6 +437,7 @@ export function IpEditModal({
         serial: initSerial,
         location: initLocation,
         status: initStatus,
+        components: initComponents,
         grade: '1',
         classNum: '1',
         studentNo: '',
@@ -422,15 +451,22 @@ export function IpEditModal({
         ip: initIp,
         note: initNote,
       });
-    } else if (createOpen) {
+    } else if (createOpen && isMasterEditable) {
       const firstModel = sortedDeviceModels[0];
       const initLabel = firstModel ? getModelDisplayLabel(firstModel) : '';
       const initSelectedModelId = firstModel?.id || '';
+      const defaultComponents: DeviceComponents = {
+        pen: true,
+        case: true,
+        charger: true,
+        handedOut: true,
+      };
 
       setDeviceId('');
       setSerial('');
       setLocation('교실');
       setStatus('정상');
+      setComponents(defaultComponents);
       setGrade('1');
       setClassNum('1');
       setStudentNo('');
@@ -463,6 +499,7 @@ export function IpEditModal({
         serial: '',
         location: '교실',
         status: '정상',
+        components: defaultComponents,
         grade: '1',
         classNum: '1',
         studentNo: '',
@@ -477,7 +514,7 @@ export function IpEditModal({
         note: '',
       });
     }
-  }, [device, createOpen, deviceModels, sortedDeviceModels]);
+  }, [device, createOpen, isMasterEditable, deviceModels, sortedDeviceModels]);
 
   // Auto-suggest studentId in create mode when grade/class/no are filled
   useEffect(() => {
@@ -583,6 +620,7 @@ export function IpEditModal({
   };
 
   const handleLocationChange = (nextLocation: DeviceLocation) => {
+    if (!isMasterEditable) return;
     const wasSpare = location === '보관' || status === '예비 보관';
     setLocation(nextLocation);
     if (nextLocation === '보관') {
@@ -603,6 +641,11 @@ export function IpEditModal({
   };
 
   const handleStatusChange = (nextStatus: DeviceStatus) => {
+    if (!isMasterEditable) {
+      if (!STATUS_CHECK_OPTIONS.includes(nextStatus)) return;
+      setStatus(nextStatus);
+      return;
+    }
     const wasSpare = location === '보관' || status === '예비 보관';
     setStatus(nextStatus);
     if (nextStatus === '예비 보관') {
@@ -618,8 +661,15 @@ export function IpEditModal({
     }
   };
 
+  const handleToggleComponentField = (key: keyof DeviceComponents) => {
+    setComponents((prev) => ({
+      ...prev,
+      [key]: !(prev[key] !== false),
+    }));
+  };
+
   const handleRestorePreviousUser = () => {
-    if (!parsedPrevUser) return;
+    if (!isMasterEditable || !parsedPrevUser) return;
     if (parsedPrevUser.studentId) {
       setStudentId(parsedPrevUser.studentId);
     }
@@ -687,11 +737,28 @@ export function IpEditModal({
 
   const isDirty = useMemo(() => {
     if (!initialSnapshot) return false;
+    const componentsChanged =
+      components.pen !== initialSnapshot.components.pen ||
+      components.case !== initialSnapshot.components.case ||
+      components.charger !== initialSnapshot.components.charger ||
+      (components.handedOut !== false) !== (initialSnapshot.components.handedOut !== false);
+
+    if (
+      status !== initialSnapshot.status ||
+      componentsChanged ||
+      note !== initialSnapshot.note
+    ) {
+      return true;
+    }
+
+    if (!isMasterEditable) {
+      return false;
+    }
+
     if (
       deviceId !== initialSnapshot.deviceId ||
       serial !== initialSnapshot.serial ||
       location !== initialSnapshot.location ||
-      status !== initialSnapshot.status ||
       studentId !== initialSnapshot.studentId ||
       studentName !== initialSnapshot.studentName ||
       email !== initialSnapshot.email ||
@@ -699,8 +766,7 @@ export function IpEditModal({
       selectedModelId !== initialSnapshot.selectedModelId ||
       isCustomModel !== initialSnapshot.isCustomModel ||
       deviceType !== initialSnapshot.deviceType ||
-      ip !== initialSnapshot.ip ||
-      note !== initialSnapshot.note
+      ip !== initialSnapshot.ip
     ) {
       return true;
     }
@@ -715,11 +781,13 @@ export function IpEditModal({
     return false;
   }, [
     initialSnapshot,
+    isMasterEditable,
     isCreateMode,
     deviceId,
     serial,
     location,
     status,
+    components,
     grade,
     classNum,
     studentNo,
@@ -757,10 +825,22 @@ export function IpEditModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isCreateMode && !canSubmitCreate) return;
+    if (isCreateMode && (!isMasterEditable || !canSubmitCreate)) return;
     setSubmitError('');
     setSaving(true);
     try {
+      if (!isMasterEditable) {
+        if (!device || !onSaveStatusOnly) return;
+        await onSaveStatusOnly({
+          deviceId: device.deviceId,
+          status,
+          components,
+          note: note.trim(),
+        });
+        onClose();
+        return;
+      }
+
       const parsedYear = purchaseYear.trim() ? Number(purchaseYear.trim()) : null;
       const validYear = parsedYear && Number.isInteger(parsedYear) ? parsedYear : null;
       const cleanDeviceType = deviceType.trim();
@@ -842,6 +922,7 @@ export function IpEditModal({
         modelName: modelName.trim() || cleanDeviceType,
         location: finalEditLocation,
         status: finalEditStatus,
+        components,
         studentId: studentId.trim(),
         studentName: studentName.trim(),
         email: email.trim(),
@@ -887,8 +968,18 @@ export function IpEditModal({
                 id="ip-edit-modal-title"
                 className="truncate text-base font-bold tracking-tight text-slate-900"
               >
-                {isCreateMode ? '개별 기기 신규 등록' : '무선 IP · 기기 정보 수정'}
+                {isCreateMode
+                  ? '개별 기기 신규 등록'
+                  : isMasterEditable
+                  ? '무선 IP · 기기 정보 수정'
+                  : '기기 상태 · 구성품 · 비고 체크'}
               </h2>
+              {!isMasterEditable && (
+                <span className="inline-flex shrink-0 items-center gap-1 rounded bg-slate-200/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                  <Lock className="h-2.5 w-2.5" />
+                  마스터 잠금
+                </span>
+              )}
               {isDirty && (
                 <span className="inline-flex shrink-0 items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
                   수정됨
@@ -991,6 +1082,15 @@ export function IpEditModal({
               </span>
             </div>
 
+            {!isMasterEditable && (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-950">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                <span>
+                  <strong className="font-semibold">상태·구성품·비고만 수정 가능:</strong> 학번·이름·재학여부·IP·시리얼·모델명·이메일 등 마스터 정보 변경은 최고관리자에게 요청해 주세요.
+                </span>
+              </div>
+            )}
+
             {/* 2행 (2열): 관리번호 | 시리얼번호 (S/N) */}
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="min-w-0">
@@ -1005,14 +1105,11 @@ export function IpEditModal({
                 <input
                   type="text"
                   disabled={!isCreateMode}
+                  readOnly={!isCreateMode}
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
-                  placeholder={
-                    isCreateMode && location === '교실'
-                      ? '예: B107010916_0001'
-                      : '예: B107010916_0001'
-                  }
-                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-600 focus:border-blue-600 focus:outline-none"
+                  placeholder="예: B107010916_0001"
+                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                 />
               </div>
 
@@ -1022,10 +1119,12 @@ export function IpEditModal({
                 </label>
                 <input
                   type="text"
+                  disabled={!isMasterEditable}
+                  readOnly={!isMasterEditable}
                   value={serial}
                   onChange={(e) => setSerial(e.target.value)}
                   placeholder="예: R5KYC01XHMB"
-                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                 />
               </div>
             </div>
@@ -1045,9 +1144,10 @@ export function IpEditModal({
                 </div>
                 <select
                   aria-label="기기종류 (모델)"
+                  disabled={!isMasterEditable}
                   value={isCustomModel ? '__CUSTOM__' : selectedModelId}
                   onChange={(e) => handleSelectModel(e.target.value)}
-                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                 >
                   <option value="">모델 선택 (미지정)</option>
                   {sortedDeviceModels.map((m) => {
@@ -1066,13 +1166,15 @@ export function IpEditModal({
                 {isCustomModel && (
                   <input
                     type="text"
+                    disabled={!isMasterEditable}
+                    readOnly={!isMasterEditable}
                     value={deviceType}
                     onChange={(e) => {
                       setDeviceType(e.target.value);
                       setModelName(e.target.value);
                     }}
                     placeholder="모델명 직접 입력 (예: Galaxy Tab S9 FE)"
-                    className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                    className="mt-1.5 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                   />
                 )}
               </div>
@@ -1081,10 +1183,12 @@ export function IpEditModal({
                 <label className="block text-xs font-semibold text-slate-700">무선 IP 주소</label>
                 <input
                   type="text"
+                  disabled={!isMasterEditable}
+                  readOnly={!isMasterEditable}
                   value={ip}
                   onChange={(e) => setIp(e.target.value)}
                   placeholder="예: 10.248.170.61"
-                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                 />
               </div>
             </div>
@@ -1097,9 +1201,10 @@ export function IpEditModal({
                     <label className="block text-xs font-semibold text-slate-700">배치 위치</label>
                     <select
                       aria-label="배치 위치"
+                      disabled={!isMasterEditable}
                       value={location}
                       onChange={(e) => handleLocationChange(e.target.value as DeviceLocation)}
-                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                     >
                       <option value="교실">교실 (학생 배정)</option>
                       <option value="보관">예비 보관</option>
@@ -1110,20 +1215,84 @@ export function IpEditModal({
                   </div>
 
                   <div className="min-w-0">
-                    <label className="block text-xs font-semibold text-slate-700">기기 상태</label>
+                    <label className="block text-xs font-semibold text-slate-700">
+                      기기 상태 {!isMasterEditable && <span className="text-[10px] font-semibold text-blue-600">(편집 가능)</span>}
+                    </label>
                     <select
                       aria-label="기기 상태"
                       value={status}
                       onChange={(e) => handleStatusChange(e.target.value as DeviceStatus)}
                       className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
                     >
-                      <option value="정상">정상</option>
-                      <option value="예비 보관">예비 보관</option>
-                      <option value="고장">고장</option>
-                      <option value="수리중">수리중</option>
-                      <option value="분실">분실</option>
-                      <option value="미배정">미배정</option>
+                      {isMasterEditable ? (
+                        <>
+                          <option value="정상">정상</option>
+                          <option value="예비 보관">예비 보관</option>
+                          <option value="고장">고장</option>
+                          <option value="수리중">수리중</option>
+                          <option value="분실">분실</option>
+                          <option value="미배정">미배정</option>
+                        </>
+                      ) : (
+                        <>
+                          {!STATUS_CHECK_OPTIONS.includes(status) && (
+                            <option value={status} disabled>
+                              {status} (현재 상태)
+                            </option>
+                          )}
+                          <option value="정상">정상</option>
+                          <option value="고장">고장 (파손)</option>
+                          <option value="수리중">수리중 (AS중)</option>
+                          <option value="분실">분실</option>
+                        </>
+                      )}
                     </select>
+                  </div>
+                </div>
+
+                {/* 구성품 체크 (TEACHER / TUTOR / ADMIN 모두 편집 가능) */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">
+                      구성품 · 배부 체크
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      누락 시 클릭하여 전환
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['pen', '터치펜', '있음', '누락'],
+                        ['case', '키보드&케이스', '있음', '누락'],
+                        ['charger', '충전기', '있음', '누락'],
+                        ['handedOut', '배부 상태', '배부됨', '회수됨'],
+                      ] as const
+                    ).map(([key, label, okText, missText]) => {
+                      const ok = components[key] !== false;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          aria-pressed={ok}
+                          onClick={() => handleToggleComponentField(key)}
+                          className={`flex h-8 items-center justify-between rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+                            key === 'handedOut'
+                              ? ok
+                                ? 'border-blue-200 bg-blue-50 text-blue-800'
+                                : 'border-slate-300 bg-white text-slate-600'
+                              : ok
+                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800'
+                              : 'border-red-200 bg-red-50 text-red-700'
+                          }`}
+                        >
+                          <span className="truncate">{label}</span>
+                          <span className="ml-1 shrink-0 text-[11px]">
+                            {ok ? okText : missText}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1132,10 +1301,12 @@ export function IpEditModal({
                     <label className="block text-xs font-semibold text-slate-700">학번</label>
                     <input
                       type="text"
+                      disabled={!isMasterEditable}
+                      readOnly={!isMasterEditable}
                       value={studentId}
                       onChange={(e) => setStudentId(e.target.value)}
                       placeholder="10101"
-                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 font-mono text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 font-mono text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
 
@@ -1143,10 +1314,12 @@ export function IpEditModal({
                     <label className="block text-xs font-semibold text-slate-700">이름</label>
                     <input
                       type="text"
+                      disabled={!isMasterEditable}
+                      readOnly={!isMasterEditable}
                       value={studentName}
                       onChange={(e) => setStudentName(e.target.value)}
                       placeholder="구주안"
-                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
 
@@ -1154,9 +1327,10 @@ export function IpEditModal({
                     <label className="block text-xs font-semibold text-slate-700">재학여부</label>
                     <select
                       aria-label="재학여부"
+                      disabled={!isMasterEditable}
                       value={enrollmentStatus}
                       onChange={(e) => setEnrollmentStatus(e.target.value as 'O' | 'X')}
-                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-medium text-slate-900 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                     >
                       <option value="O">O (재학)</option>
                       <option value="X">X (비재학)</option>
@@ -1292,47 +1466,58 @@ export function IpEditModal({
                 >
                   이메일 주소
                 </label>
-                <span className="text-[10px] text-slate-400">선택 입력</span>
+                <span className="text-[10px] text-slate-400">
+                  {isMasterEditable ? '선택 입력' : '읽기 전용'}
+                </span>
               </div>
               <div className="mt-1 flex items-center gap-1.5">
                 <input
                   id="ip-edit-student-email"
                   type="text"
                   inputMode="email"
+                  disabled={!isMasterEditable}
+                  readOnly={!isMasterEditable}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder={`예: 20401@${resolvedEmailDomain} (미정 시 비워둠)`}
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 px-3 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={handleAutoFillEmail}
-                  disabled={!autoFillStudentId}
-                  title={
-                    autoFillStudentId
-                      ? `${autoFillStudentId}@${resolvedEmailDomain} 자동 입력`
-                      : '학번을 먼저 입력해 주세요'
-                  }
-                  className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
-                >
-                  학번으로 자동 입력
-                </button>
+                {isMasterEditable && (
+                  <button
+                    type="button"
+                    onClick={handleAutoFillEmail}
+                    disabled={!autoFillStudentId}
+                    title={
+                      autoFillStudentId
+                        ? `${autoFillStudentId}@${resolvedEmailDomain} 자동 입력`
+                        : '학번을 먼저 입력해 주세요'
+                    }
+                    className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                  >
+                    학번으로 자동 입력
+                  </button>
+                )}
               </div>
             </div>
 
             {/* 6행 (전체 폭): 비고 */}
             <div className="min-w-0">
-              <label className="block text-xs font-semibold text-slate-700">비고</label>
+              <label className="block text-xs font-semibold text-slate-700">
+                비고 (메모){' '}
+                {!isMasterEditable && (
+                  <span className="text-[10px] font-semibold text-blue-600">(편집 가능)</span>
+                )}
+              </label>
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="변경 사유 또는 메모"
+                placeholder="변경 사유, 파손/누락 메모 또는 점검 내용"
                 className="mt-1 h-9 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
               />
             </div>
 
-            {isSpareMode && !isUnassignedCreate && (
+            {isMasterEditable && isSpareMode && !isUnassignedCreate && (
               <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
                 <div className="flex items-start gap-2">
                   <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
@@ -1397,7 +1582,13 @@ export function IpEditModal({
               disabled={saving || (isCreateMode && !canSubmitCreate)}
               className="h-9 rounded-lg bg-slate-900 px-5 text-sm font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
             >
-              {saving ? '저장 중...' : isCreateMode ? '개별 기기 등록' : '변경 저장'}
+              {saving
+                ? '저장 중...'
+                : isCreateMode
+                ? '개별 기기 등록'
+                : isMasterEditable
+                ? '변경 저장'
+                : '상태 · 비고 저장'}
             </button>
           </div>
         </form>
