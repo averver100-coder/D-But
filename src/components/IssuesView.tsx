@@ -7,9 +7,9 @@ import {
   Search,
   Wrench,
 } from 'lucide-react';
-import { DeviceRecord, IssueRecord, IssueStatus, UserRole } from '../types';
+import { DeviceRecord, IssueRecord, IssueStatus, RolePermissionFlags, UserRole } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
-import { canSwapDevice } from '../utils/permissions';
+import { canEditDeviceStatusAndComponents, canSwapDevice } from '../utils/permissions';
 import {
   FrequentSymptom,
   normalizeSymptomDisplayText,
@@ -19,6 +19,7 @@ import {
 
 interface IssuesViewProps {
   role: UserRole;
+  permissions?: RolePermissionFlags;
   issues: IssueRecord[];
   devices: DeviceRecord[];
   spareCount: number;
@@ -29,6 +30,7 @@ interface IssuesViewProps {
 
 export function IssuesView({
   role,
+  permissions,
   issues,
   devices,
   spareCount,
@@ -37,6 +39,7 @@ export function IssuesView({
   onOpenSwapModal,
 }: IssuesViewProps) {
   const allowSwap = canSwapDevice(role);
+  const allowStatusCheck = canEditDeviceStatusAndComponents(role, permissions);
   const [statusFilter, setStatusFilter] = useState<'ALL' | IssueStatus>('ALL');
   const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
@@ -127,14 +130,16 @@ export function IssuesView({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-        >
-          <Plus className="h-4 w-4" />
-          새 이슈 접수
-        </button>
+        {allowStatusCheck && (
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" />
+            새 이슈 접수
+          </button>
+        )}
       </div>
 
       {/* Filter Tabs + Search */}
@@ -257,50 +262,58 @@ export function IssuesView({
                 <div className="mt-4 flex flex-col gap-2.5 border-t border-slate-200/70 pt-3.5 sm:flex-row sm:items-center">
                   <input
                     type="text"
+                    disabled={!allowStatusCheck}
+                    readOnly={!allowStatusCheck}
                     value={memoVal}
                     onChange={(e) =>
                       setEditingMemo((prev) => ({ ...prev, [issue.id]: e.target.value }))
                     }
-                    placeholder="조치 내역 또는 AS 접수번호 입력"
-                    className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+                    placeholder={
+                      allowStatusCheck
+                        ? '조치 내역 또는 AS 접수번호 입력'
+                        : '조회 전용 (상태·이슈 수정 권한 꺼짐)'
+                    }
+                    className="h-10 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                   />
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    {issue.status === '접수' && (
-                      <button
-                        type="button"
-                        disabled={busyId === issue.id}
-                        onClick={() => handleTransition(issue, '수리중')}
-                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
-                      >
-                        수리중 전환
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </button>
-                    )}
+                  {allowStatusCheck && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {issue.status === '접수' && (
+                        <button
+                          type="button"
+                          disabled={busyId === issue.id}
+                          onClick={() => handleTransition(issue, '수리중')}
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          수리중 전환
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      )}
 
-                    {issue.status !== '완료' && (
-                      <button
-                        type="button"
-                        disabled={busyId === issue.id}
-                        onClick={() => handleTransition(issue, '완료')}
-                        className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        완료 처리
-                      </button>
-                    )}
+                      {issue.status !== '완료' && (
+                        <button
+                          type="button"
+                          disabled={busyId === issue.id}
+                          onClick={() => handleTransition(issue, '완료')}
+                          className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          완료 처리
+                        </button>
+                      )}
 
-                    {issue.status === '완료' && memoVal !== issue.action && (
-                      <button
-                        type="button"
-                        disabled={busyId === issue.id}
-                        onClick={() => handleTransition(issue, '완료')}
-                        className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                      >
-                        메모 저장
-                      </button>
-                    )}
-                  </div>
+                      {issue.status === '완료' && memoVal !== issue.action && (
+                        <button
+                          type="button"
+                          disabled={busyId === issue.id}
+                          onClick={() => handleTransition(issue, '완료')}
+                          className="min-h-[40px] rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          메모 저장
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );

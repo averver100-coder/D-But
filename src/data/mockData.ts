@@ -810,10 +810,27 @@ export function createInitialMockState(): MockDatabaseState {
     },
   ];
 
+  const initialBackupHistory = [
+    {
+      id: 'mock-backup-manual-20260317',
+      fileId: 'mock-backup-manual-20260317',
+      fileName: '디벗On_BACKUP_MANUAL_20260317_170000',
+      url: '',
+      type: 'MANUAL',
+      createdAt: '2026-03-17T08:00:00.000Z',
+      actor: '정보부장',
+    },
+  ];
+
   const config: ConfigMap = {
     dataVersion: nowIso,
     BACKUP_FOLDER_ID: '1aBcDeFgHiJkLmNoPqRsTuVwXyZ_BACKUP',
-    LAST_MANUAL_BACKUP_AT: '2026-03-17T17:00:00.000Z',
+    LAST_MANUAL_BACKUP_AT: '2026-03-17T08:00:00.000Z',
+    autoBackupEnabled: 'false',
+    LAST_AUTO_BACKUP_AT: '',
+    AUTO_BACKUP_DAILY_DATE: '',
+    AUTO_BACKUP_DAILY_COUNT: '0',
+    backupHistory: JSON.stringify(initialBackupHistory),
     COMMON_WIFI_ID: 'sangil-dibeot',
     COMMON_WIFI_PW: 'smg!2026wifi',
     DISTRIBUTION_MODE: 'ALL',

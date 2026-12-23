@@ -4,6 +4,7 @@ import { normalizeComponents } from '../utils/deviceComponents';
 import {
   AppDataSnapshot,
   AuthSession,
+  BackupRecord,
   ChargerRecord,
   ChargerStatus,
   ClassSettingRecord,
@@ -24,6 +25,21 @@ import {
 } from '../types';
 import { detectFleetIpAnomalies, isDeviceInTargetScope, isValidIpv4 } from '../utils/ipValidation';
 import { isAuthFailureMessage } from '../utils/authSessionStorage';
+import {
+  applyBackupWithRollingRetention,
+  AUTO_BACKUP_COOLDOWN_MS,
+  AUTO_BACKUP_DAILY_COUNT_KEY,
+  AUTO_BACKUP_DAILY_DATE_KEY,
+  AUTO_BACKUP_DAILY_LIMIT,
+  AUTO_BACKUP_ENABLED_KEY,
+  AUTO_BACKUP_MAX_RETENTION,
+  BACKUP_HISTORY_KEY,
+  formatKstStamp,
+  getKstDateKey,
+  isAutoBackupEnabled,
+  LAST_AUTO_BACKUP_AT_KEY,
+  parseBackupHistory,
+} from '../utils/backupPolicy';
 
 const GAS_API_URL = (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
 const REQUEST_TIMEOUT_MS = 20_000; // 20초 타임아웃
@@ -166,7 +182,105 @@ function appendMockAudit(
   });
 }
 
-function bumpMockVersion(): string {
+const BACKUP_META_CONFIG_KEYS = new Set<string>([
+  AUTO_BACKUP_ENABLED_KEY,
+  'AUTO_BACKUP_ENABLED',
+  LAST_AUTO_BACKUP_AT_KEY,
+  AUTO_BACKUP_DAILY_DATE_KEY,
+  AUTO_BACKUP_DAILY_COUNT_KEY,
+  BACKUP_HISTORY_KEY,
+  'BACKUP_HISTORY',
+  'BACKUP_FOLDER_ID',
+  'LAST_MANUAL_BACKUP_AT',
+  'dataVersion',
+]);
+
+// 로컬/미리보기 모드에서 복원 시 사용할 백업별 스냅샷 저장소
+const mockBackupSnapshots = new Map<string, MockDatabaseState>();
+
+function cloneMockDbForBackup(): MockDatabaseState {
+  return JSON.parse(JSON.stringify(mockDb)) as MockDatabaseState;
+}
+
+function maybeRunMockAutoBackup(actor: string, role: UserRole): void {
+  try {
+    if (!isAutoBackupEnabled(mockDb.config)) return;
+    const folderId = mockDb.config.BACKUP_FOLDER_ID?.trim();
+    if (!folderId) return;
+
+    const nowMs = Date.now();
+    const lastIso = String(mockDb.config[LAST_AUTO_BACKUP_AT_KEY] || '').trim();
+    if (lastIso) {
+      const lastMs = new Date(lastIso).getTime();
+      if (Number.isFinite(lastMs) && nowMs - lastMs >= 0 && nowMs - lastMs < AUTO_BACKUP_COOLDOWN_MS) {
+        return;
+      }
+    }
+
+    const todayKst = getKstDateKey(nowMs);
+    const storedDate = String(mockDb.config[AUTO_BACKUP_DAILY_DATE_KEY] || '').trim();
+    const rawCount = Number(mockDb.config[AUTO_BACKUP_DAILY_COUNT_KEY] || 0);
+    const todayCount =
+      storedDate === todayKst && Number.isFinite(rawCount) && rawCount > 0
+        ? Math.floor(rawCount)
+        : 0;
+
+    if (todayCount >= AUTO_BACKUP_DAILY_LIMIT) {
+      return;
+    }
+
+    const now = new Date(nowMs);
+    const nowIso = now.toISOString();
+    const stamp = formatKstStamp(now);
+    const fileId = `mock-backup-auto-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+    const fileName = `디벗On_BACKUP_AUTO_${stamp}`;
+
+    const newRecord: BackupRecord = {
+      id: fileId,
+      fileId,
+      fileName,
+      url: '',
+      type: 'AUTO',
+      createdAt: nowIso,
+      actor: actor || '시스템',
+    };
+
+    const existing = parseBackupHistory(mockDb.config);
+    const { kept, pruned } = applyBackupWithRollingRetention(
+      existing,
+      newRecord,
+      AUTO_BACKUP_MAX_RETENTION
+    );
+
+    mockBackupSnapshots.set(fileId, cloneMockDbForBackup());
+    pruned.forEach((p) => {
+      mockBackupSnapshots.delete(p.fileId);
+      mockBackupSnapshots.delete(p.id);
+    });
+
+    mockDb.config[LAST_AUTO_BACKUP_AT_KEY] = nowIso;
+    mockDb.config[AUTO_BACKUP_DAILY_DATE_KEY] = todayKst;
+    mockDb.config[AUTO_BACKUP_DAILY_COUNT_KEY] = String(todayCount + 1);
+    mockDb.config[BACKUP_HISTORY_KEY] = JSON.stringify(kept);
+
+    const prunedNote =
+      pruned.length > 0 ? ` · 오래된 자동 백업 ${pruned.length}건 자동 삭제` : '';
+    appendMockAudit(
+      actor || '시스템',
+      role,
+      '자동 백업 실행',
+      `${fileName} (오늘 ${todayCount + 1}/${AUTO_BACKUP_DAILY_LIMIT}${prunedNote})`
+    );
+  } catch {
+    // 자동 백업 실패는 원본 데이터 저장을 방해하지 않음
+  }
+}
+
+function bumpMockVersion(skipAutoBackup = false): string {
+  if (!skipAutoBackup) {
+    const latest = mockDb.auditLogs[0];
+    maybeRunMockAutoBackup(latest?.actor || '시스템', latest?.role || 'ADMIN');
+  }
   const version = new Date().toISOString();
   mockDb.config.dataVersion = version;
   return version;
@@ -603,6 +717,11 @@ export function normalizeConfigMap(
     dataVersion: flat.dataVersion || fallbackDataVersion || '',
     BACKUP_FOLDER_ID: flat.BACKUP_FOLDER_ID || '',
     LAST_MANUAL_BACKUP_AT: flat.LAST_MANUAL_BACKUP_AT || '',
+    autoBackupEnabled: flat.autoBackupEnabled ?? flat.AUTO_BACKUP_ENABLED ?? 'false',
+    LAST_AUTO_BACKUP_AT: flat.LAST_AUTO_BACKUP_AT || '',
+    AUTO_BACKUP_DAILY_DATE: flat.AUTO_BACKUP_DAILY_DATE || '',
+    AUTO_BACKUP_DAILY_COUNT: flat.AUTO_BACKUP_DAILY_COUNT || '0',
+    backupHistory: flat.backupHistory ?? flat.BACKUP_HISTORY ?? '[]',
     COMMON_WIFI_ID: resolvedWifiId,
     COMMON_WIFI_PW: resolvedWifiPw,
     commonWifiId: resolvedWifiId,
@@ -1092,7 +1211,7 @@ export const gasApi = {
         '최초 PIN 등록',
         `${target.name} 본인 최초 PIN 4자리 등록`
       );
-      bumpMockVersion();
+      bumpMockVersion(true);
       verifiedServerVersion = null;
       cachedVersion = null;
       cachedSnapshot = null;
@@ -1228,7 +1347,7 @@ export const gasApi = {
         '개인 PIN 변경',
         `${target.name} 본인 확인 후 PIN 변경`
       );
-      bumpMockVersion();
+      bumpMockVersion(true);
       verifiedServerVersion = null;
       cachedVersion = null;
       cachedSnapshot = null;
@@ -1270,7 +1389,7 @@ export const gasApi = {
         'PIN 초기화 요청',
         `${target.name} 로그인 화면에서 PIN 초기화 요청`
       );
-      bumpMockVersion();
+      bumpMockVersion(true);
       verifiedServerVersion = null;
       cachedVersion = null;
       cachedSnapshot = null;
@@ -2242,7 +2361,7 @@ export const gasApi = {
   },
 
   /**
-   * 관리자: 수동 백업 실행 (1시간 쿨다운 강제)
+   * 관리자: 수동 백업 실행 (1시간 쿨다운 강제, 자동 삭제 대상에서 제외되는 MANUAL 타입)
    */
   async runManualBackup(session: AuthSession): Promise<{ snapshot: AppDataSnapshot; message: string }> {
     if (!GAS_API_URL) {
@@ -2258,16 +2377,38 @@ export const gasApi = {
         const remainMin = Math.ceil((MANUAL_BACKUP_COOLDOWN_MS - (now - last)) / 60000);
         throw new Error(`수동 백업은 1시간 쿨다운이 적용됩니다. 약 ${remainMin}분 후 다시 시도해 주세요.`);
       }
-      const iso = new Date(now).toISOString();
+      const nowDate = new Date(now);
+      const iso = nowDate.toISOString();
+      const stamp = formatKstStamp(nowDate);
+      const fileId = `mock-backup-manual-${stamp}`;
+      const fileName = `디벗On_BACKUP_MANUAL_${stamp}`;
+
       mockDb.config.LAST_MANUAL_BACKUP_AT = iso;
-      const fileName = `디벗On_BACKUP_${iso.slice(0, 10).replace(/-/g, '')}`;
+      mockBackupSnapshots.set(fileId, cloneMockDbForBackup());
+
+      const existing = parseBackupHistory(mockDb.config);
+      const newRecord: BackupRecord = {
+        id: fileId,
+        fileId,
+        fileName,
+        url: '',
+        type: 'MANUAL',
+        createdAt: iso,
+        actor: session.name,
+      };
+      const updatedHistory = [
+        newRecord,
+        ...existing.filter((item) => item.id !== fileId && item.fileId !== fileId),
+      ];
+      mockDb.config[BACKUP_HISTORY_KEY] = JSON.stringify(updatedHistory);
+
       appendMockAudit(
         session.name,
         session.role,
         '수동 백업 실행',
         `${fileName} → 폴더ID(${folderId})`
       );
-      bumpMockVersion();
+      bumpMockVersion(true);
       const snapshot = await this.fetchBootstrap(true);
       return { snapshot, message: `${fileName} 백업이 완료되었습니다.` };
     }
@@ -2285,7 +2426,156 @@ export const gasApi = {
   },
 
   /**
-   * 관리자: Config 값 수정 (BACKUP_FOLDER_ID, COMMON_WIFI_ID/PW 등)
+   * 관리자: 백업 파일 목록 조회 (Google Drive 폴더 동기화 포함)
+   */
+  async listBackups(session: AuthSession): Promise<{ backups: BackupRecord[]; snapshot?: AppDataSnapshot }> {
+    if (!GAS_API_URL) {
+      return { backups: parseBackupHistory(mockDb.config) };
+    }
+
+    try {
+      const res = await postGas<{ backups?: BackupRecord[] }>({
+        action: 'listBackups',
+        actor: session.name,
+        role: session.role,
+      });
+      const snapshot = res.data;
+      const backups = Array.isArray(res.result?.backups)
+        ? parseBackupHistory(res.result.backups)
+        : snapshot
+        ? parseBackupHistory(snapshot.config)
+        : [];
+      return { backups, snapshot };
+    } catch {
+      // 구버전 GAS 배포 환경에서는 Config.backupHistory 기반으로 안전 폴백
+      const cached = this.getCachedSnapshot();
+      return { backups: parseBackupHistory(cached?.config) };
+    }
+  },
+
+  /**
+   * 관리자: 선택한 백업 파일에서 운영 데이터 복원
+   */
+  async restoreBackup(
+    session: AuthSession,
+    backupId: string
+  ): Promise<{ snapshot: AppDataSnapshot; message: string }> {
+    const cleanId = backupId.trim();
+    if (!cleanId) {
+      throw new Error('복원할 백업 파일 ID가 필요합니다.');
+    }
+
+    if (!GAS_API_URL) {
+      const history = parseBackupHistory(mockDb.config);
+      const target = history.find((item) => item.id === cleanId || item.fileId === cleanId);
+      if (!target) {
+        throw new Error('선택한 백업 파일을 찾을 수 없습니다.');
+      }
+
+      const savedState = mockBackupSnapshots.get(target.fileId) || mockBackupSnapshots.get(target.id);
+      if (savedState) {
+        const preservedConfig = {
+          BACKUP_FOLDER_ID: mockDb.config.BACKUP_FOLDER_ID,
+          LAST_MANUAL_BACKUP_AT: mockDb.config.LAST_MANUAL_BACKUP_AT,
+          [AUTO_BACKUP_ENABLED_KEY]: mockDb.config[AUTO_BACKUP_ENABLED_KEY],
+          [LAST_AUTO_BACKUP_AT_KEY]: mockDb.config[LAST_AUTO_BACKUP_AT_KEY],
+          [AUTO_BACKUP_DAILY_DATE_KEY]: mockDb.config[AUTO_BACKUP_DAILY_DATE_KEY],
+          [AUTO_BACKUP_DAILY_COUNT_KEY]: mockDb.config[AUTO_BACKUP_DAILY_COUNT_KEY],
+          [BACKUP_HISTORY_KEY]: mockDb.config[BACKUP_HISTORY_KEY],
+        };
+        const currentLogs = [...mockDb.auditLogs];
+        const cloned = JSON.parse(JSON.stringify(savedState)) as MockDatabaseState;
+        mockDb = {
+          ...cloned,
+          auditLogs: currentLogs,
+          config: {
+            ...cloned.config,
+            ...preservedConfig,
+          },
+        };
+      }
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '백업 복원',
+        `${target.fileName} (${target.type === 'AUTO' ? '자동' : '수동'}) 시점으로 복원`
+      );
+      bumpMockVersion(true);
+      const snapshot = await this.fetchBootstrap(true);
+      return {
+        snapshot,
+        message: `${target.fileName} 시점으로 데이터 복원이 완료되었습니다.`,
+      };
+    }
+
+    const res = await postGas<{ fileName?: string }>({
+      action: 'restoreBackup',
+      actor: session.name,
+      role: session.role,
+      backupId: cleanId,
+      fileId: cleanId,
+    });
+    const snapshot = res.data ?? (await this.fetchBootstrap(true));
+    return {
+      snapshot,
+      message: `${res.result?.fileName || '선택한 백업'} 시점으로 복원이 완료되었습니다.`,
+    };
+  },
+
+  /**
+   * 관리자: 선택한 백업 파일 삭제 (수동/자동 모두 명시적 삭제 가능)
+   */
+  async deleteBackup(
+    session: AuthSession,
+    backupId: string
+  ): Promise<{ snapshot: AppDataSnapshot; message: string }> {
+    const cleanId = backupId.trim();
+    if (!cleanId) {
+      throw new Error('삭제할 백업 파일 ID가 필요합니다.');
+    }
+
+    if (!GAS_API_URL) {
+      const history = parseBackupHistory(mockDb.config);
+      const target = history.find((item) => item.id === cleanId || item.fileId === cleanId);
+      if (!target) {
+        throw new Error('삭제할 백업 파일을 찾을 수 없습니다.');
+      }
+      const nextHistory = history.filter((item) => item.id !== target.id && item.fileId !== target.fileId);
+      mockBackupSnapshots.delete(target.fileId);
+      mockBackupSnapshots.delete(target.id);
+      mockDb.config[BACKUP_HISTORY_KEY] = JSON.stringify(nextHistory);
+
+      appendMockAudit(
+        session.name,
+        session.role,
+        '백업 삭제',
+        `${target.fileName} (${target.type === 'AUTO' ? '자동' : '수동'}) 삭제`
+      );
+      bumpMockVersion(true);
+      const snapshot = await this.fetchBootstrap(true);
+      return {
+        snapshot,
+        message: `${target.fileName} 백업이 삭제되었습니다.`,
+      };
+    }
+
+    const res = await postGas<{ fileName?: string }>({
+      action: 'deleteBackup',
+      actor: session.name,
+      role: session.role,
+      backupId: cleanId,
+      fileId: cleanId,
+    });
+    const snapshot = res.data ?? (await this.fetchBootstrap(true));
+    return {
+      snapshot,
+      message: `${res.result?.fileName || '선택한 백업'} 파일이 삭제되었습니다.`,
+    };
+  },
+
+  /**
+   * 관리자: Config 값 수정 (BACKUP_FOLDER_ID, COMMON_WIFI_ID/PW, autoBackupEnabled 등)
    */
   async updateConfig(
     session: AuthSession,
@@ -2326,7 +2616,7 @@ export const gasApi = {
         mockDb.config.commonWifiPw = cleanValue;
       }
       appendMockAudit(session.name, session.role, '시스템 설정 변경', `${cleanKey} 업데이트`);
-      bumpMockVersion();
+      bumpMockVersion(BACKUP_META_CONFIG_KEYS.has(cleanKey));
       return this.fetchBootstrap(true);
     }
 
@@ -2996,6 +3286,7 @@ export const gasApi = {
    */
   resetDemoState(): void {
     mockDb = createInitialMockState();
+    mockBackupSnapshots.clear();
     clearPersistedSnapshotCache();
   },
 };

@@ -16,16 +16,22 @@ import {
   DeviceRecord,
   DistributionMode,
   IpAnomaly,
+  RolePermissionFlags,
   UserRole,
 } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
 import { compareGradeClass } from '../utils/gradeClassSort';
 import { isDeviceInTargetScope } from '../utils/ipValidation';
-import { canEditDeviceMasterFields, canSwapDevice } from '../utils/permissions';
+import {
+  canEditDeviceMasterFields,
+  canEditDeviceStatusAndComponents,
+  canSwapDevice,
+} from '../utils/permissions';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DashboardViewProps {
   role: UserRole;
+  permissions?: RolePermissionFlags;
   data: AppDataSnapshot;
   classSummaries: ClassSummary[];
   anomalyMap: Map<string, IpAnomaly[]>;
@@ -44,6 +50,7 @@ function getDistributionModeLabel(mode: DistributionMode): string {
 
 export function DashboardView({
   role,
+  permissions,
   data,
   classSummaries,
   anomalyMap,
@@ -54,7 +61,8 @@ export function DashboardView({
   onOpenIpEdit,
 }: DashboardViewProps) {
   const [showNonTargetClasses, setShowNonTargetClasses] = useState(false);
-  const allowMasterEdit = canEditDeviceMasterFields(role);
+  const allowMasterEdit = canEditDeviceMasterFields(role, permissions);
+  const allowStatusCheck = canEditDeviceStatusAndComponents(role, permissions);
   const allowSwap = canSwapDevice(role);
 
   const distributionMode: DistributionMode = data.config?.DISTRIBUTION_MODE || 'ALL';
@@ -239,16 +247,18 @@ export function DashboardView({
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenIpEdit(device)}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      {allowMasterEdit ? 'IP 수정' : '상태·비고 체크'}
-                    </button>
-                  </div>
+                  {(allowMasterEdit || allowStatusCheck) && (
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenIpEdit(device)}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        {allowMasterEdit ? 'IP 수정' : '상태·비고 체크'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -291,16 +301,16 @@ export function DashboardView({
                         <ArrowRightLeft className="h-3.5 w-3.5" />
                         예비 기기 승계 교체
                       </button>
-                    ) : (
+                    ) : allowMasterEdit || allowStatusCheck ? (
                       <button
                         type="button"
                         onClick={() => onOpenIpEdit(device)}
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
-                        상태·비고 체크
+                        {allowMasterEdit ? '정보 수정' : '상태·비고 체크'}
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               ))}

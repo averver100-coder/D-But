@@ -74,7 +74,50 @@ const SHEET_SCHEMAS = {
   Config: ['key', 'value'],
 };
 
-const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 1시간 쿨다운
+const MANUAL_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 수동 백업 1시간 쿨다운
+const AUTO_BACKUP_COOLDOWN_MS = 60 * 60 * 1000; // 자동 백업 1시간(60분) 쿨다운
+const AUTO_BACKUP_DAILY_LIMIT = 5; // 자동 백업 하루(KST) 최대 5개
+const AUTO_BACKUP_MAX_RETENTION = 5; // 자동 백업 총 5개 유지(오래된 AUTO 순차 삭제)
+
+const BACKUP_META_CONFIG_KEYS_GAS = {
+  autoBackupEnabled: true,
+  AUTO_BACKUP_ENABLED: true,
+  LAST_AUTO_BACKUP_AT: true,
+  AUTO_BACKUP_DAILY_DATE: true,
+  AUTO_BACKUP_DAILY_COUNT: true,
+  backupHistory: true,
+  BACKUP_HISTORY: true,
+  BACKUP_FOLDER_ID: true,
+  LAST_MANUAL_BACKUP_AT: true,
+  dataVersion: true,
+};
+
+const AUTO_BACKUP_TRIGGER_ACTIONS_GAS = {
+  createDevice: true,
+  updateDeviceNetwork: true,
+  updateDeviceStatus: true,
+  swapDevice: true,
+  recordInspection: true,
+  createIssue: true,
+  updateIssue: true,
+  upsertDeviceModel: true,
+  deleteDeviceModel: true,
+  bulkAssignDeviceModelsByGrade: true,
+  upsertCharger: true,
+  bulkUpsertChargers: true,
+  deleteCharger: true,
+  upsertStudent: true,
+  updateStudentStatus: true,
+  runNewSemesterWizard: true,
+  upsertUser: true,
+  toggleUserStatus: true,
+  resetUserPin: true,
+  deleteUser: true,
+  applyCsvDiff: true,
+  rolloverAcademicYear: true,
+  updateConfig: true,
+  updateDistributionPolicy: true,
+};
 
 /**
  * 1회 실행으로 6개 탭 및 기본 헤더/설정을 자동 생성합니다.
@@ -104,6 +147,21 @@ function initSheets() {
   }
   if (!config.LAST_MANUAL_BACKUP_AT) {
     setConfigValue_('LAST_MANUAL_BACKUP_AT', '');
+  }
+  if (config.autoBackupEnabled === undefined) {
+    setConfigValue_('autoBackupEnabled', 'false');
+  }
+  if (!config.LAST_AUTO_BACKUP_AT) {
+    setConfigValue_('LAST_AUTO_BACKUP_AT', '');
+  }
+  if (!config.AUTO_BACKUP_DAILY_DATE) {
+    setConfigValue_('AUTO_BACKUP_DAILY_DATE', '');
+  }
+  if (!config.AUTO_BACKUP_DAILY_COUNT) {
+    setConfigValue_('AUTO_BACKUP_DAILY_COUNT', '0');
+  }
+  if (!config.backupHistory) {
+    setConfigValue_('backupHistory', '[]');
   }
   if (!config.COMMON_WIFI_ID) {
     setConfigValue_('COMMON_WIFI_ID', 'sangil-dibeot');
@@ -250,7 +308,7 @@ function doPost(e) {
             result = handleCreateDevice_(payload, authUser);
             break;
           case 'updateDeviceNetwork':
-            requireAdmin_(authUser);
+            requireRolePermission_(authUser, 'editDeviceInfo', '기기 마스터 정보 수정 권한이 없습니다.');
             result = handleUpdateDeviceNetwork_(payload, authUser);
             break;
           case 'updateDeviceStatus':
@@ -321,6 +379,18 @@ function doPost(e) {
             requireAdmin_(authUser);
             result = performSpreadsheetBackup_(authUser.name, authUser.role, true);
             break;
+          case 'listBackups':
+            requireAdmin_(authUser);
+            result = handleListBackups_();
+            break;
+          case 'restoreBackup':
+            requireAdmin_(authUser);
+            result = handleRestoreBackup_(payload, authUser);
+            break;
+          case 'deleteBackup':
+            requireAdmin_(authUser);
+            result = handleDeleteBackup_(payload, authUser);
+            break;
           case 'updateConfig':
             requireAdmin_(authUser);
             result = handleUpdateConfig_(payload, authUser);
@@ -335,8 +405,16 @@ function doPost(e) {
         }
 
         if (!directResponse) {
-          newVersion = bumpDataVersion_();
-          SpreadsheetApp.flush();
+          if (action !== 'listBackups') {
+            newVersion = bumpDataVersion_();
+            SpreadsheetApp.flush();
+            if (shouldTriggerAutoBackupGas_(action, payload)) {
+              tryRunAutoBackupIfEligible_(authUser.name, authUser.role);
+            }
+          } else {
+            const cfgForVer = getConfigMap_();
+            newVersion = String(cfgForVer.dataVersion || new Date().toISOString());
+          }
         }
       }
     }
@@ -669,6 +747,7 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
 
   for (let r = 1; r < rows.length; r++) {
     if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
+      assertDeviceScopeForActor_(authUser, rows[r], idxMap);
       const prevIp = idxMap.ip !== undefined ? String(rows[r][idxMap.ip] || '') : '';
       const patch = { ip: ip, updatedAt: now };
 
@@ -761,6 +840,11 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
 }
 
 function handleUpdateDeviceStatus_(payload, authUser) {
+  requireRolePermission_(
+    authUser,
+    'checkStatusAndComponents',
+    '기기 상태·구성품 체크 권한이 없습니다.'
+  );
   const deviceId = String(payload.deviceId || '').trim();
   const sheet = getSheet_('Devices');
   const rows = sheet.getDataRange().getValues();
@@ -772,6 +856,7 @@ function handleUpdateDeviceStatus_(payload, authUser) {
   }
 
   const now = new Date().toISOString();
+  const actorPerms = getRolePermissionsForActor_(authUser);
 
   for (let r = 1; r < rows.length; r++) {
     if (String(rows[r][idxMap.deviceId] || '').trim() === deviceId) {
@@ -786,6 +871,7 @@ function handleUpdateDeviceStatus_(payload, authUser) {
         const nextStatus = String(payload.status || '').trim();
         if (
           authUser.role !== 'ADMIN' &&
+          !actorPerms.editDeviceInfo &&
           nextStatus !== currentStatus &&
           allowedNonAdminStatuses.indexOf(nextStatus) === -1
         ) {
@@ -793,7 +879,7 @@ function handleUpdateDeviceStatus_(payload, authUser) {
         }
         patch.status = nextStatus;
       }
-      if (payload.location !== undefined && authUser.role === 'ADMIN') {
+      if (payload.location !== undefined && (authUser.role === 'ADMIN' || actorPerms.editDeviceInfo)) {
         patch.location = payload.location;
       }
       if (payload.components !== undefined) patch.components = JSON.stringify(payload.components);
@@ -923,6 +1009,11 @@ function handleSwapDevice_(payload, authUser) {
 }
 
 function handleRecordInspection_(payload, authUser) {
+  requireRolePermission_(
+    authUser,
+    'checkStatusAndComponents',
+    '기기 상태·구성품 체크 권한이 없습니다.'
+  );
   const grade = Number(payload.grade);
   const classNum = Number(payload.classNum);
   assertClassScopeForActor_(authUser, grade, classNum);
@@ -1001,6 +1092,11 @@ function handleRecordInspection_(payload, authUser) {
 }
 
 function handleCreateIssue_(payload, authUser) {
+  requireRolePermission_(
+    authUser,
+    'checkStatusAndComponents',
+    '이슈 접수 권한이 없습니다.'
+  );
   const sheet = getSheet_('Issues');
   const now = new Date().toISOString();
   const id = 'ISS-' + now.slice(0, 4) + '-' + String(sheet.getLastRow()).padStart(3, '0');
@@ -1045,6 +1141,11 @@ function handleCreateIssue_(payload, authUser) {
 }
 
 function handleUpdateIssue_(payload, authUser) {
+  requireRolePermission_(
+    authUser,
+    'checkStatusAndComponents',
+    '이슈 상태·메모 수정 권한이 없습니다.'
+  );
   const id = String(payload.id || '').trim();
   const nextStatus = String(payload.status || '');
   const actionMemo = payload.actionMemo !== undefined ? String(payload.actionMemo) : undefined;
@@ -1855,9 +1956,158 @@ function handleUpdateDistributionPolicy_(payload, authUser) {
   return { distributionMode: mode, count: classSettings.length };
 }
 
+function getKstDateKeyGas_(date) {
+  return Utilities.formatDate(date || new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
+}
+
+function isAutoBackupEnabledGas_(config) {
+  const raw = String((config && (config.autoBackupEnabled || config.AUTO_BACKUP_ENABLED)) || '')
+    .trim()
+    .toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'on' || raw === 'yes';
+}
+
+function shouldTriggerAutoBackupGas_(action, payload) {
+  if (!AUTO_BACKUP_TRIGGER_ACTIONS_GAS[action]) return false;
+  if (action === 'updateConfig') {
+    const key = String((payload && payload.key) || '').trim();
+    if (!key || BACKUP_META_CONFIG_KEYS_GAS[key]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readBackupHistoryGas_(config) {
+  const cfg = config || getConfigMap_();
+  const raw = cfg.backupHistory || cfg.BACKUP_HISTORY || '[]';
+  let parsed = [];
+  try {
+    parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch (e) {
+    parsed = [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter(function (item) {
+      return item && typeof item === 'object' && (item.id || item.fileId) && item.fileName;
+    })
+    .map(function (item) {
+      const fileName = String(item.fileName || '').trim();
+      const rawType = String(item.type || '').trim().toUpperCase();
+      const type =
+        rawType === 'AUTO' || rawType === 'MANUAL'
+          ? rawType
+          : /_AUTO_/i.test(fileName)
+          ? 'AUTO'
+          : 'MANUAL';
+      const fileId = String(item.fileId || item.id).trim();
+      return {
+        id: String(item.id || fileId).trim(),
+        fileId: fileId,
+        fileName: fileName,
+        url: String(item.url || '').trim(),
+        type: type,
+        createdAt: String(item.createdAt || '').trim() || new Date().toISOString(),
+        actor: String(item.actor || '관리자').trim() || '관리자',
+      };
+    })
+    .sort(function (a, b) {
+      const ta = new Date(a.createdAt).getTime();
+      const tb = new Date(b.createdAt).getTime();
+      if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return tb - ta;
+      return String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+}
+
+function writeBackupHistoryGas_(records) {
+  setConfigValue_('backupHistory', JSON.stringify(records || []));
+}
+
+/**
+ * AUTO 백업만 총 5개(AUTO_BACKUP_MAX_RETENTION) 유지, 초과 시 가장 오래된 AUTO부터 순차 삭제.
+ * MANUAL 백업은 절대 삭제 대상에 포함되지 않습니다.
+ */
+function applyAutoBackupRetentionGas_(records) {
+  const sorted = (records || []).slice().sort(function (a, b) {
+    const ta = new Date(a.createdAt).getTime();
+    const tb = new Date(b.createdAt).getTime();
+    if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return tb - ta;
+    return String(b.createdAt).localeCompare(String(a.createdAt));
+  });
+
+  const autoRecords = sorted.filter(function (r) {
+    return r.type === 'AUTO';
+  });
+  const prunedIds = {};
+  const prunedList = [];
+
+  if (autoRecords.length > AUTO_BACKUP_MAX_RETENTION) {
+    const overflow = autoRecords.slice(AUTO_BACKUP_MAX_RETENTION).reverse();
+    overflow.forEach(function (rec) {
+      prunedIds[rec.id] = true;
+      prunedList.push(rec);
+      try {
+        if (rec.fileId) {
+          DriveApp.getFileById(rec.fileId).setTrashed(true);
+        }
+      } catch (e) {
+        // 이미 삭제되었거나 접근 불가한 파일은 무시
+      }
+    });
+  }
+
+  const kept = sorted.filter(function (r) {
+    return !(r.type === 'AUTO' && prunedIds[r.id]);
+  });
+
+  return { kept: kept, pruned: prunedList };
+}
+
+/**
+ * 데이터 변경 직후 자동 백업 조건(ON, 1시간 쿨다운, KST 일 최대 5개)을 확인해 안전하게 실행합니다.
+ * 백업 실패가 발생해도 본 데이터 저장 응답을 절대 중단시키지 않습니다.
+ */
+function tryRunAutoBackupIfEligible_(actor, role) {
+  try {
+    const config = getConfigMap_();
+    if (!isAutoBackupEnabledGas_(config)) return null;
+
+    const folderId = String(config.BACKUP_FOLDER_ID || '').trim();
+    if (!folderId) return null;
+
+    const now = new Date();
+    const nowMs = now.getTime();
+
+    if (config.LAST_AUTO_BACKUP_AT) {
+      const lastTs = new Date(config.LAST_AUTO_BACKUP_AT).getTime();
+      if (!isNaN(lastTs) && nowMs - lastTs >= 0 && nowMs - lastTs < AUTO_BACKUP_COOLDOWN_MS) {
+        return null;
+      }
+    }
+
+    const todayKst = getKstDateKeyGas_(now);
+    const storedDate = String(config.AUTO_BACKUP_DAILY_DATE || '').trim();
+    const storedCount = parseInt(String(config.AUTO_BACKUP_DAILY_COUNT || '0'), 10);
+    const todayCount =
+      storedDate === todayKst && !isNaN(storedCount) && storedCount > 0 ? storedCount : 0;
+
+    if (todayCount >= AUTO_BACKUP_DAILY_LIMIT) {
+      return null;
+    }
+
+    const res = performSpreadsheetBackup_(actor || '시스템', role || 'ADMIN', false);
+    SpreadsheetApp.flush();
+    return res;
+  } catch (e) {
+    return null;
+  }
+}
+
 /**
  * Config 탭의 BACKUP_FOLDER_ID를 직접 참조하여 백업 사본을 생성합니다.
- * 수동 실행(isManual=true) 시 1시간 쿨다운을 강제합니다.
+ * - isManual=true  : type='MANUAL', 1시간 수동 쿨다운 강제, 자동 롤링 삭제 제외
+ * - isManual=false : type='AUTO', KST 일일 카운트 갱신 및 총 5개 AUTO 롤링 삭제 적용
  */
 function performSpreadsheetBackup_(actor, role, isManual) {
   const config = getConfigMap_();
@@ -1867,6 +2117,9 @@ function performSpreadsheetBackup_(actor, role, isManual) {
   }
 
   const now = new Date();
+  const nowIso = now.toISOString();
+  const backupType = isManual ? 'MANUAL' : 'AUTO';
+
   if (isManual && config.LAST_MANUAL_BACKUP_AT) {
     const lastTs = new Date(config.LAST_MANUAL_BACKUP_AT).getTime();
     const diff = now.getTime() - lastTs;
@@ -1879,21 +2132,224 @@ function performSpreadsheetBackup_(actor, role, isManual) {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const folder = DriveApp.getFolderById(folderId);
   const stamp = Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd_HHmmss');
-  const copyName = ss.getName() + '_BACKUP_' + stamp;
+  const copyName = ss.getName() + '_BACKUP_' + backupType + '_' + stamp;
   const copiedFile = DriveApp.getFileById(ss.getId()).makeCopy(copyName, folder);
 
+  const newRecord = {
+    id: copiedFile.getId(),
+    fileId: copiedFile.getId(),
+    fileName: copyName,
+    url: copiedFile.getUrl(),
+    type: backupType,
+    createdAt: nowIso,
+    actor: actor || '관리자',
+  };
+
+  const existing = readBackupHistoryGas_(config);
+  const merged = [newRecord].concat(
+    existing.filter(function (r) {
+      return r.fileId !== newRecord.fileId && r.id !== newRecord.id;
+    })
+  );
+
+  let prunedCount = 0;
   if (isManual) {
-    setConfigValue_('LAST_MANUAL_BACKUP_AT', now.toISOString());
+    setConfigValue_('LAST_MANUAL_BACKUP_AT', nowIso);
+    writeBackupHistoryGas_(merged);
+  } else {
+    const todayKst = getKstDateKeyGas_(now);
+    const storedDate = String(config.AUTO_BACKUP_DAILY_DATE || '').trim();
+    const storedCount = parseInt(String(config.AUTO_BACKUP_DAILY_COUNT || '0'), 10);
+    const nextDailyCount =
+      storedDate === todayKst && !isNaN(storedCount) && storedCount > 0 ? storedCount + 1 : 1;
+
+    const retention = applyAutoBackupRetentionGas_(merged);
+    prunedCount = retention.pruned.length;
+
+    setConfigValue_('LAST_AUTO_BACKUP_AT', nowIso);
+    setConfigValue_('AUTO_BACKUP_DAILY_DATE', todayKst);
+    setConfigValue_('AUTO_BACKUP_DAILY_COUNT', String(nextDailyCount));
+    writeBackupHistoryGas_(retention.kept);
   }
 
+  const prunedNote =
+    prunedCount > 0 ? ', 오래된 자동 백업 ' + prunedCount + '건 자동 삭제' : '';
   appendAuditLog_(
     actor,
     role,
-    isManual ? '수동 백업 실행' : '일일 자동 백업',
-    copyName + ' (fileId=' + copiedFile.getId() + ')'
+    isManual ? '수동 백업 실행' : '자동 백업 실행',
+    copyName + ' (fileId=' + copiedFile.getId() + prunedNote + ')'
   );
 
-  return { fileName: copyName, fileId: copiedFile.getId(), backedUpAt: now.toISOString() };
+  return {
+    fileName: copyName,
+    fileId: copiedFile.getId(),
+    url: copiedFile.getUrl(),
+    type: backupType,
+    backedUpAt: nowIso,
+    prunedCount: prunedCount,
+  };
+}
+
+/**
+ * 관리자: Google Drive 백업 폴더와 Config.backupHistory를 동기화하여 백업 목록을 반환합니다.
+ */
+function handleListBackups_() {
+  const config = getConfigMap_();
+  const existing = readBackupHistoryGas_(config);
+  const folderId = String(config.BACKUP_FOLDER_ID || '').trim();
+  if (!folderId) {
+    return { backups: existing };
+  }
+
+  try {
+    const folder = DriveApp.getFolderById(folderId);
+    const files = folder.getFiles();
+    const byId = {};
+    existing.forEach(function (rec) {
+      byId[rec.fileId] = rec;
+    });
+
+    const synced = [];
+    while (files.hasNext()) {
+      const file = files.next();
+      if (file.isTrashed()) continue;
+      const fid = file.getId();
+      const fname = file.getName();
+      if (!/_BACKUP_/i.test(fname) && !byId[fid]) continue;
+
+      const meta = byId[fid];
+      const inferredType = meta
+        ? meta.type
+        : /_AUTO_/i.test(fname)
+        ? 'AUTO'
+        : 'MANUAL';
+      synced.push({
+        id: fid,
+        fileId: fid,
+        fileName: fname,
+        url: file.getUrl(),
+        type: inferredType,
+        createdAt: meta ? meta.createdAt : file.getDateCreated().toISOString(),
+        actor: meta ? meta.actor : '관리자',
+      });
+    }
+
+    synced.sort(function (a, b) {
+      const ta = new Date(a.createdAt).getTime();
+      const tb = new Date(b.createdAt).getTime();
+      if (!isNaN(ta) && !isNaN(tb) && ta !== tb) return tb - ta;
+      return String(b.createdAt).localeCompare(String(a.createdAt));
+    });
+
+    writeBackupHistoryGas_(synced);
+    return { backups: synced };
+  } catch (e) {
+    return { backups: existing };
+  }
+}
+
+/**
+ * 관리자: 선택한 백업 스프레드시트로부터 운영 시트 데이터를 복원합니다.
+ * 백업 메타데이터(BACKUP_FOLDER_ID, autoBackupEnabled, backupHistory 등)와 AuditLogs는 보존합니다.
+ */
+function handleRestoreBackup_(payload, authUser) {
+  const fileId = String((payload && (payload.fileId || payload.backupId)) || '').trim();
+  if (!fileId) {
+    throw new Error('복원할 백업 파일 ID가 필요합니다.');
+  }
+
+  const backupSs = SpreadsheetApp.openById(fileId);
+  const targetSs = SpreadsheetApp.getActiveSpreadsheet();
+  const fileName = backupSs.getName();
+
+  const dataSheetNames = [
+    'Users',
+    'Students',
+    'DeviceModels',
+    'Chargers',
+    'ClassSettings',
+    'Devices',
+    'Inspections',
+    'Issues',
+  ];
+
+  dataSheetNames.forEach(function (sheetName) {
+    const srcSheet = backupSs.getSheetByName(sheetName);
+    if (!srcSheet) return;
+    let dstSheet = targetSs.getSheetByName(sheetName);
+    if (!dstSheet) {
+      dstSheet = targetSs.insertSheet(sheetName);
+    }
+    const lastRow = srcSheet.getLastRow();
+    const lastCol = srcSheet.getLastColumn();
+    dstSheet.clearContents();
+    if (lastRow > 0 && lastCol > 0) {
+      const values = srcSheet.getRange(1, 1, lastRow, lastCol).getValues();
+      dstSheet.getRange(1, 1, lastRow, lastCol).setValues(values);
+    }
+  });
+
+  // Config 시트는 백업 설정/이력을 보존하면서 운영 설정 키만 복원
+  const srcConfigSheet = backupSs.getSheetByName('Config');
+  if (srcConfigSheet && srcConfigSheet.getLastRow() > 1) {
+    const rows = srcConfigSheet.getRange(2, 1, srcConfigSheet.getLastRow() - 1, 2).getValues();
+    rows.forEach(function (row) {
+      const k = String(row[0] || '').trim();
+      const v = row[1] === null || row[1] === undefined ? '' : String(row[1]);
+      if (k && !BACKUP_META_CONFIG_KEYS_GAS[k]) {
+        setConfigValue_(k, v);
+      }
+    });
+  }
+
+  appendAuditLog_(
+    authUser.name,
+    authUser.role,
+    '백업 복원',
+    fileName + ' (fileId=' + fileId + ') 시점으로 데이터 복원'
+  );
+
+  return { fileId: fileId, fileName: fileName, restoredAt: new Date().toISOString() };
+}
+
+/**
+ * 관리자: 선택한 백업 파일을 Google Drive 휴지통으로 이동하고 backupHistory에서 제거합니다.
+ */
+function handleDeleteBackup_(payload, authUser) {
+  const fileId = String((payload && (payload.fileId || payload.backupId)) || '').trim();
+  if (!fileId) {
+    throw new Error('삭제할 백업 파일 ID가 필요합니다.');
+  }
+
+  const config = getConfigMap_();
+  const existing = readBackupHistoryGas_(config);
+  const found = existing.find(function (r) {
+    return r.fileId === fileId || r.id === fileId;
+  });
+  let fileName = found ? found.fileName : fileId;
+
+  try {
+    const file = DriveApp.getFileById(fileId);
+    fileName = file.getName() || fileName;
+    file.setTrashed(true);
+  } catch (e) {
+    // 이미 Drive에서 삭제된 파일이라도 목록에서 정리
+  }
+
+  const nextHistory = existing.filter(function (r) {
+    return r.fileId !== fileId && r.id !== fileId;
+  });
+  writeBackupHistoryGas_(nextHistory);
+
+  appendAuditLog_(
+    authUser.name,
+    authUser.role,
+    '백업 삭제',
+    fileName + ' (fileId=' + fileId + ')'
+  );
+
+  return { fileId: fileId, fileName: fileName };
 }
 
 /* ==================== Helpers ==================== */
@@ -2110,24 +2566,101 @@ function requireAdmin_(authUser) {
   }
 }
 
+function getRolePermissionsForActor_(authUser) {
+  if (!authUser) {
+    return {
+      viewAllClasses: false,
+      checkStatusAndComponents: false,
+      editDeviceInfo: false,
+      exportData: false,
+    };
+  }
+  if (authUser.role === 'ADMIN') {
+    return {
+      viewAllClasses: true,
+      checkStatusAndComponents: true,
+      editDeviceInfo: true,
+      exportData: true,
+    };
+  }
+  const defaults = {
+    TEACHER: {
+      viewAllClasses: false,
+      checkStatusAndComponents: true,
+      editDeviceInfo: false,
+      exportData: false,
+    },
+    TUTOR: {
+      viewAllClasses: true,
+      checkStatusAndComponents: true,
+      editDeviceInfo: false,
+      exportData: false,
+    },
+  };
+  const fallback = defaults[authUser.role] || {
+    viewAllClasses: false,
+    checkStatusAndComponents: false,
+    editDeviceInfo: false,
+    exportData: false,
+  };
+  try {
+    const config = getConfigMap_();
+    const raw = config.rolePermissions;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const roleCfg = parsed && typeof parsed === 'object' ? parsed[authUser.role] : null;
+    if (!roleCfg || typeof roleCfg !== 'object') return fallback;
+    return {
+      viewAllClasses:
+        typeof roleCfg.viewAllClasses === 'boolean'
+          ? roleCfg.viewAllClasses
+          : fallback.viewAllClasses,
+      checkStatusAndComponents:
+        typeof roleCfg.checkStatusAndComponents === 'boolean'
+          ? roleCfg.checkStatusAndComponents
+          : fallback.checkStatusAndComponents,
+      editDeviceInfo:
+        typeof roleCfg.editDeviceInfo === 'boolean'
+          ? roleCfg.editDeviceInfo
+          : fallback.editDeviceInfo,
+      exportData:
+        typeof roleCfg.exportData === 'boolean' ? roleCfg.exportData : fallback.exportData,
+    };
+  } catch (err) {
+    return fallback;
+  }
+}
+
+function requireRolePermission_(authUser, permKey, message) {
+  if (!authUser) throw new Error('유효하지 않은 사용자 세션입니다.');
+  if (authUser.role === 'ADMIN') return;
+  const perms = getRolePermissionsForActor_(authUser);
+  if (!perms[permKey]) {
+    throw new Error(message || '해당 작업에 대한 권한이 없습니다.');
+  }
+}
+
 function assertClassScopeForActor_(authUser, grade, classNum) {
   if (!authUser) throw new Error('유효하지 않은 사용자 세션입니다.');
   if (authUser.role === 'ADMIN') return;
-  if (authUser.role === 'TEACHER') {
-    if (
-      Number(authUser.grade) !== Number(grade) ||
-      Number(authUser.classNum) !== Number(classNum)
-    ) {
+  const perms = getRolePermissionsForActor_(authUser);
+  if (perms.viewAllClasses) return;
+
+  const assignedGrade = Number(authUser.grade);
+  const assignedClass = Number(authUser.classNum);
+  if (assignedGrade > 0 && assignedClass > 0) {
+    if (Number(grade) !== assignedGrade || Number(classNum) !== assignedClass) {
       throw new Error('담당 학급의 데이터만 처리할 수 있습니다.');
     }
     return;
   }
-  if (authUser.role === 'TUTOR') {
-    const assignedGrade = Number(authUser.grade);
-    if (assignedGrade > 0 && Number(grade) !== assignedGrade) {
+  if (authUser.role === 'TUTOR' && assignedGrade > 0) {
+    if (Number(grade) !== assignedGrade) {
       throw new Error('배정 학년의 데이터만 처리할 수 있습니다.');
     }
+    return;
   }
+  throw new Error('담당 학급의 데이터만 처리할 수 있습니다.');
 }
 
 function assertDeviceScopeForActor_(authUser, row, idxMap) {

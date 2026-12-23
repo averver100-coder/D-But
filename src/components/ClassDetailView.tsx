@@ -4,8 +4,12 @@ import {
   BatteryCharging,
   Check,
   Copy,
+  Download,
   Edit3,
+  FileSpreadsheet,
+  Lock,
   Plus,
+  Printer,
   Search,
   Wrench,
 } from 'lucide-react';
@@ -15,9 +19,17 @@ import {
   ClassSummary,
   DeviceRecord,
   IpAnomaly,
+  RolePermissionFlags,
 } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
+import { downloadDevicesCsv } from '../utils/csvDiff';
+import { downloadDevicesExcel } from '../utils/excelExport';
 import { getDisplayDeviceId } from '../utils/gradeClassSort';
+import {
+  canEditDeviceMasterFields,
+  canEditDeviceStatusAndComponents,
+  canExportDevices,
+} from '../utils/permissions';
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import {
@@ -28,6 +40,7 @@ import {
 
 interface ClassDetailViewProps {
   session: AuthSession;
+  permissions?: RolePermissionFlags;
   classSummary: ClassSummary | null;
   chargers: ChargerRecord[];
   anomalyMap: Map<string, IpAnomaly[]>;
@@ -41,10 +54,12 @@ interface ClassDetailViewProps {
   ) => Promise<void>;
   onOpenIpEdit: (device: DeviceRecord) => void;
   onReportIssue: (deviceId: string, symptom: string) => Promise<void>;
+  onNotify?: (type: 'success' | 'error', text: string) => void;
 }
 
 export function ClassDetailView({
   session,
+  permissions,
   classSummary,
   chargers,
   anomalyMap,
@@ -55,7 +70,12 @@ export function ClassDetailView({
   onToggleComponent,
   onOpenIpEdit,
   onReportIssue,
+  onNotify,
 }: ClassDetailViewProps) {
+  const allowMasterEdit = canEditDeviceMasterFields(session.role, permissions);
+  const allowStatusCheck = canEditDeviceStatusAndComponents(session.role, permissions);
+  const allowExport = canExportDevices(session.role, permissions);
+
   const [mode, setMode] = useState<'view' | 'handover'>('view');
   const [query, setQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -148,7 +168,36 @@ export function ClassDetailView({
 
   const handedOutCount = devices.filter((d) => d.components.handedOut !== false).length;
   const isTargetClass = classSummary.isTargetClass;
-  const effectiveMode = isTargetClass ? mode : 'view';
+  const effectiveMode = isTargetClass && allowStatusCheck ? mode : 'view';
+
+  const handleExportClassExcel = () => {
+    if (!allowExport) return;
+    if (filteredDevices.length === 0) {
+      onNotify?.('error', '내보낼 기기가 없습니다.');
+      return;
+    }
+    try {
+      downloadDevicesExcel(filteredDevices, `${classSummary.grade}학년_${classSummary.classNum}반`);
+      onNotify?.('success', `${filteredDevices.length}대 엑셀 파일(.xlsx)이 다운로드되었습니다.`);
+    } catch {
+      onNotify?.('error', '엑셀 파일 생성에 실패했습니다.');
+    }
+  };
+
+  const handleExportClassCsv = () => {
+    if (!allowExport) return;
+    if (filteredDevices.length === 0) {
+      onNotify?.('error', '내보낼 기기가 없습니다.');
+      return;
+    }
+    downloadDevicesCsv(filteredDevices);
+    onNotify?.('success', `${filteredDevices.length}대 CSV 파일이 다운로드되었습니다.`);
+  };
+
+  const handlePrintClass = () => {
+    if (!allowExport) return;
+    window.print();
+  };
 
   return (
     <div className="space-y-5">
@@ -238,36 +287,68 @@ export function ClassDetailView({
           )}
         </div>
 
-        {isTargetClass ? (
-          <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setMode('view')}
-              className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                effectiveMode === 'view'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              기기 · IP 조회
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('handover')}
-              className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                effectiveMode === 'handover'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              배부 · 회수 모드
-            </button>
-          </div>
-        ) : (
-          <span className="self-start rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-500 sm:self-auto whitespace-nowrap">
-            조회 전용 모드 (수정 불가)
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto print:hidden">
+          {allowExport && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleExportClassExcel}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
+                엑셀
+              </button>
+              <button
+                type="button"
+                onClick={handleExportClassCsv}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-500" />
+                CSV
+              </button>
+              <button
+                type="button"
+                onClick={handlePrintClass}
+                className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                <Printer className="h-3.5 w-3.5 text-slate-600" />
+                인쇄/PDF
+              </button>
+            </div>
+          )}
+
+          {isTargetClass && allowStatusCheck ? (
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setMode('view')}
+                className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  effectiveMode === 'view'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                기기 · IP 조회
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('handover')}
+                className={`min-h-[38px] rounded-md px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  effectiveMode === 'handover'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                배부 · 회수 모드
+              </button>
+            </div>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-500 whitespace-nowrap">
+              <Lock className="h-3.5 w-3.5" />
+              {!isTargetClass ? '조회 전용 모드 (수정 불가)' : '상태 체크 잠금 (읽기 전용)'}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* School-wide Common Wi-Fi Banner */}
@@ -405,29 +486,35 @@ export function ClassDetailView({
                         )}
                       </button>
 
-                      {isTargetClass && (
+                      {isTargetClass && (allowMasterEdit || allowStatusCheck) && (
                         <>
                           <button
                             type="button"
                             onClick={() => onOpenIpEdit(device)}
-                            title="기기 상태 · 구성품 · 비고 체크 (IP 및 마스터 정보 잠금)"
+                            title={
+                              allowMasterEdit
+                                ? '무선 IP 및 기기 마스터 정보 수정'
+                                : '기기 상태 · 구성품 · 비고 체크 (IP 및 마스터 정보 잠금)'
+                            }
                             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
-                            상태·비고 체크
+                            {allowMasterEdit ? '정보 수정' : '상태·비고 체크'}
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReportTarget(device);
-                              setSymptom('');
-                            }}
-                            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                            이슈 접수
-                          </button>
+                          {allowStatusCheck && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReportTarget(device);
+                                setSymptom('');
+                              }}
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              이슈 접수
+                            </button>
+                          )}
                         </>
                       )}
                     </div>

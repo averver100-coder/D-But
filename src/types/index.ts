@@ -141,14 +141,44 @@ export interface ClassSettingRecord {
   note: string;
 }
 
+export interface RolePermissionFlags {
+  viewAllClasses: boolean;
+  checkStatusAndComponents: boolean;
+  editDeviceInfo: boolean;
+  exportData: boolean;
+}
+
+export interface RolePermissionsConfig {
+  TEACHER: RolePermissionFlags;
+  TUTOR: RolePermissionFlags;
+}
+
+export type BackupType = 'AUTO' | 'MANUAL';
+
+export interface BackupRecord {
+  id: string;
+  fileName: string;
+  fileId: string;
+  url?: string;
+  type: BackupType;
+  createdAt: string;
+  actor: string;
+}
+
 export interface ConfigMap {
   dataVersion: string;
   BACKUP_FOLDER_ID: string;
   LAST_MANUAL_BACKUP_AT: string;
+  autoBackupEnabled?: string;
+  LAST_AUTO_BACKUP_AT?: string;
+  AUTO_BACKUP_DAILY_DATE?: string;
+  AUTO_BACKUP_DAILY_COUNT?: string;
+  backupHistory?: string;
   COMMON_WIFI_ID: string;
   COMMON_WIFI_PW: string;
   STUDENT_EMAIL_DOMAIN?: string;
   DISTRIBUTION_MODE: DistributionMode;
+  rolePermissions?: string;
   [key: string]: string | undefined;
 }
 

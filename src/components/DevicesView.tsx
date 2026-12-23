@@ -24,7 +24,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { DeviceRecord, IpAnomaly, UserRole } from '../types';
+import { DeviceRecord, IpAnomaly, RolePermissionFlags, UserRole } from '../types';
 import { downloadDevicesCsv } from '../utils/csvDiff';
 import { downloadDevicesExcel } from '../utils/excelExport';
 import {
@@ -39,6 +39,7 @@ import {
   canCreateOrDeleteDevice,
   canEditCommonWifi,
   canEditDeviceMasterFields,
+  canEditDeviceStatusAndComponents,
   canExportDevices,
   canSwapDevice,
   canUploadCsv,
@@ -192,6 +193,7 @@ function formatKstPrintTimestamp(date = new Date()): string {
 
 interface DevicesViewProps {
   role: UserRole;
+  permissions?: RolePermissionFlags;
   devices: DeviceRecord[];
   anomalyMap: Map<string, IpAnomaly[]>;
   commonWifiId: string;
@@ -211,6 +213,7 @@ interface DevicesViewProps {
 
 export function DevicesView({
   role,
+  permissions,
   devices,
   anomalyMap,
   commonWifiId,
@@ -227,10 +230,11 @@ export function DevicesView({
   onOpenCsvModal,
   onNotify,
 }: DevicesViewProps) {
-  const isAdminMaster = canEditDeviceMasterFields(role);
+  const isAdminMaster = canEditDeviceMasterFields(role, permissions);
+  const allowStatusCheck = canEditDeviceStatusAndComponents(role, permissions);
   const allowCreateDevice = canCreateOrDeleteDevice(role);
   const allowUploadCsv = canUploadCsv(role);
-  const allowExport = canExportDevices(role);
+  const allowExport = canExportDevices(role, permissions);
   const allowSwap = canSwapDevice(role);
   const allowEditWifi = canEditCommonWifi(role);
 
@@ -618,9 +622,9 @@ export function DevicesView({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between print:hidden">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h1 className="text-lg font-bold text-slate-900">기기 · 무선 IP 목록</h1>
-          {!isAdminMaster && (
+          {role !== 'ADMIN' && !isAdminMaster && (
             <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
-              조회 · 상태 체크 전용
+              {allowStatusCheck ? '조회 · 상태 체크 전용' : '읽기 전용'}
             </span>
           )}
         </div>
@@ -1390,19 +1394,31 @@ export function DevicesView({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => onOpenIpEdit(d)}
-                    title={
-                      isAdminMaster
-                        ? '무선 IP 및 기기 마스터 정보 수정'
-                        : '기기 상태 · 구성품 · 비고 체크 (마스터 정보 잠금)'
-                    }
-                    className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    <Edit3 className="h-3 w-3" />
-                    {isAdminMaster ? '수정' : '상태 체크'}
-                  </button>
+                  {isAdminMaster || allowStatusCheck ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenIpEdit(d)}
+                      title={
+                        isAdminMaster
+                          ? '무선 IP 및 기기 마스터 정보 수정'
+                          : '기기 상태 · 구성품 · 비고 체크 (마스터 정보 잠금)'
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                      {isAdminMaster ? '수정' : '상태 체크'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(d)}
+                      title="기기 상세 정보 조회 (읽기 전용)"
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Eye className="h-3 w-3" />
+                      상세
+                    </button>
+                  )}
 
                   {allowSwap && canSwap && (
                     <button

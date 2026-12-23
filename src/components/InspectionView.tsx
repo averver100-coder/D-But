@@ -6,6 +6,7 @@ import {
   CheckCheck,
   Copy,
   Edit3,
+  Lock,
   QrCode,
   Save,
 } from 'lucide-react';
@@ -18,13 +19,18 @@ import {
   DeviceStatus,
   InspectionRecord,
   IpAnomaly,
+  RolePermissionFlags,
   UserRole,
 } from '../types';
 import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import { ChargerOverviewPanel } from './ChargerOverviewPanel';
 import { compareGradeClass, getDisplayDeviceId } from '../utils/gradeClassSort';
-import { canEditDeviceMasterFields, canSwapDevice } from '../utils/permissions';
+import {
+  canEditDeviceMasterFields,
+  canEditDeviceStatusAndComponents,
+  canSwapDevice,
+} from '../utils/permissions';
 import {
   FrequentSymptom,
   hasSymptomInText,
@@ -40,6 +46,7 @@ interface InspectionDraft {
 
 interface InspectionViewProps {
   role: UserRole;
+  permissions?: RolePermissionFlags;
   classSummaries: ClassSummary[];
   chargers: ChargerRecord[];
   inspections: InspectionRecord[];
@@ -82,6 +89,7 @@ const HARDWARE_FAULT_SYMPTOMS: FrequentSymptom[] = [
 
 export function InspectionView({
   role,
+  permissions,
   classSummaries,
   chargers,
   inspections,
@@ -97,7 +105,8 @@ export function InspectionView({
   onOpenIpEdit,
   onOpenSwapModal,
 }: InspectionViewProps) {
-  const allowMasterEdit = canEditDeviceMasterFields(role);
+  const allowMasterEdit = canEditDeviceMasterFields(role, permissions);
+  const allowStatusCheck = canEditDeviceStatusAndComponents(role, permissions);
   const allowSwap = canSwapDevice(role);
   const targetClassSummaries = useMemo(
     () =>
@@ -234,6 +243,7 @@ export function InspectionView({
   }, [currentClass, qrQuery]);
 
   const updateDraft = (deviceId: string, patch: Partial<InspectionDraft>) => {
+    if (!allowStatusCheck) return;
     setDrafts((prev) => {
       const existing = prev[deviceId];
       if (!existing) return prev;
@@ -248,6 +258,7 @@ export function InspectionView({
     deviceId: string,
     key: 'pen' | 'case' | 'charger'
   ) => {
+    if (!allowStatusCheck) return;
     setDrafts((prev) => {
       const existing = prev[deviceId];
       if (!existing) return prev;
@@ -270,6 +281,7 @@ export function InspectionView({
    * - Automatically syncs pen/case toggles & marks faulty status on hardware defects
    */
   const toggleInspectionSymptom = (deviceId: string, symptom: FrequentSymptom) => {
+    if (!allowStatusCheck) return;
     setDrafts((prev) => {
       const existing = prev[deviceId];
       if (!existing) return prev;
@@ -303,7 +315,7 @@ export function InspectionView({
   };
 
   const markAllNormal = () => {
-    if (!currentClass) return;
+    if (!currentClass || !allowStatusCheck) return;
     setChargerStatus('정상');
     setDrafts((prev) => {
       const copy = { ...prev };
@@ -324,7 +336,7 @@ export function InspectionView({
   };
 
   const handleSave = async () => {
-    if (!currentClass) return;
+    if (!currentClass || !allowStatusCheck) return;
     setSaving(true);
     try {
       const items = currentClass.devices.map((d) => {
@@ -556,6 +568,12 @@ export function InspectionView({
 
       {/* Classroom Charger Check + Action Toolbar */}
       <section className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5">
+        {!allowStatusCheck && (
+          <div className="mb-3 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-600">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+            현재 역할의 기기 상태·구성품 체크 권한이 꺼져 있어 조회 전용으로 표시됩니다.
+          </div>
+        )}
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-baseline gap-2">
@@ -608,8 +626,9 @@ export function InspectionView({
                   <button
                     key={st}
                     type="button"
+                    disabled={!allowStatusCheck}
                     onClick={() => setChargerStatus(st)}
-                    className={`min-h-[44px] rounded-lg border px-4 text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[44px] rounded-lg border px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap ${
                       active
                         ? st === '정상'
                           ? 'border-slate-900 bg-slate-900 text-white'
@@ -627,17 +646,18 @@ export function InspectionView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={!allowStatusCheck}
               onClick={markAllNormal}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
             >
               <CheckCheck className="h-4 w-4" />
               전체 정상 체크
             </button>
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || !allowStatusCheck}
               onClick={handleSave}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-blue-700 px-5 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
             >
               <Save className="h-4 w-4" />
               {saving ? '저장 중...' : '반별 점검 저장'}
@@ -753,14 +773,16 @@ export function InspectionView({
                       </>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenIpEdit(device)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    {allowMasterEdit ? '수정' : '상태·비고'}
-                  </button>
+                  {(allowMasterEdit || allowStatusCheck) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenIpEdit(device)}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      {allowMasterEdit ? '수정' : '상태·비고'}
+                    </button>
+                  )}
                   {allowSwap && isFaulty && (
                     <button
                       type="button"
@@ -785,8 +807,9 @@ export function InspectionView({
                       <button
                         key={st}
                         type="button"
+                        disabled={!allowStatusCheck}
                         onClick={() => updateDraft(device.deviceId, { deviceStatus: st })}
-                        className={`min-h-[44px] flex-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`min-h-[44px] flex-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 whitespace-nowrap ${
                           active
                             ? st === '정상'
                               ? 'border-slate-900 bg-slate-900 text-white'
@@ -816,8 +839,9 @@ export function InspectionView({
                       <button
                         key={key}
                         type="button"
+                        disabled={!allowStatusCheck}
                         onClick={() => toggleDraftComponent(device.deviceId, key)}
-                        className={`min-h-[44px] flex-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`min-h-[44px] flex-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 whitespace-nowrap ${
                           ok
                             ? 'border-slate-300 bg-slate-100 text-slate-800'
                             : 'border-red-200 bg-red-50 text-red-700'
@@ -834,16 +858,22 @@ export function InspectionView({
                   <input
                     id={`insp-memo-${device.deviceId}`}
                     type="text"
+                    disabled={!allowStatusCheck}
+                    readOnly={!allowStatusCheck}
                     value={draft.memo}
                     onChange={(e) => updateDraft(device.deviceId, { memo: e.target.value })}
                     placeholder="점검 메모 (직접 입력 가능)"
-                    className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                    className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 focus:border-blue-600 focus:outline-none"
                   />
                 </div>
               </div>
 
               {/* One-Touch Frequent Symptom Chips */}
-              <div className="mt-3 flex flex-col gap-1.5 sm:flex-row sm:items-center">
+              <div
+                className={`mt-3 flex flex-col gap-1.5 sm:flex-row sm:items-center ${
+                  !allowStatusCheck ? 'pointer-events-none opacity-55' : ''
+                }`}
+              >
                 <span className="shrink-0 text-xs font-medium text-slate-500">
                   빈출 증상 빠른 체크:
                 </span>

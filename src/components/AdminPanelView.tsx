@@ -15,8 +15,6 @@ import {
   Eye,
   EyeOff,
   FileClock,
-  FolderOpen,
-  Info,
   KeyRound,
   Laptop,
   Loader2,
@@ -34,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   AppDataSnapshot,
+  BackupRecord,
   ChargerRecord,
   ClassSettingRecord,
   DeviceModelRecord,
@@ -49,7 +48,10 @@ import { isDeviceInTargetScope } from '../utils/ipValidation';
 import { DeviceModelManager } from './DeviceModelManager';
 import { ChargerManager } from './ChargerManager';
 import { DistributionPolicyManager } from './DistributionPolicyManager';
+import { RolePermissionsCard } from './RolePermissionsCard';
+import { BackupRestoreSection } from './BackupRestoreSection';
 import { normalizeSymptomDisplayText } from './SymptomQuickPicker';
+import { ROLE_PERMISSIONS_CONFIG_KEY } from '../utils/permissions';
 
 interface AdminPanelViewProps {
   data: AppDataSnapshot;
@@ -79,6 +81,9 @@ interface AdminPanelViewProps {
   onOpenCsvModal: () => void;
   onRollover: () => Promise<void>;
   onManualBackup: () => Promise<void>;
+  onRefreshBackups: () => Promise<BackupRecord[]>;
+  onRestoreBackup: (backupId: string) => Promise<void>;
+  onDeleteBackup: (backupId: string) => Promise<void>;
   onUpdateConfig: (key: string, value: string) => Promise<void>;
   onSaveDistributionPolicy: (params: {
     distributionMode: DistributionMode;
@@ -88,20 +93,27 @@ interface AdminPanelViewProps {
   refreshingData?: boolean;
 }
 
-type AdminSubTab = 'policy' | 'models' | 'chargers' | 'accounts' | 'backup' | 'audit';
+type AdminSubTab =
+  | 'policy'
+  | 'models'
+  | 'chargers'
+  | 'accounts'
+  | 'permissions'
+  | 'backup'
+  | 'audit';
 
 const VALID_ADMIN_SUBTABS: readonly AdminSubTab[] = [
   'policy',
   'models',
   'chargers',
   'accounts',
+  'permissions',
   'backup',
   'audit',
 ];
 
 const GAS_WEB_APP_URL =
   (import.meta.env.VITE_GAS_API_URL as string | undefined)?.trim() || '';
-const BACKUP_COOLDOWN_MS = 60 * 60 * 1000;
 
 function getRoleLabel(role: UserRole): string {
   if (role === 'TEACHER') return '담임 선생님';
@@ -146,6 +158,9 @@ export function AdminPanelView({
   onOpenCsvModal,
   onRollover,
   onManualBackup,
+  onRefreshBackups,
+  onRestoreBackup,
+  onDeleteBackup,
   onUpdateConfig,
   onSaveDistributionPolicy,
   onRefreshData,
@@ -192,9 +207,7 @@ export function AdminPanelView({
   const [rolloverPhrase, setRolloverPhrase] = useState('');
   const [rollingOver, setRollingOver] = useState(false);
 
-  // Backup & Hub Summary
-  const [backupFolderId, setBackupFolderId] = useState(data.config.BACKUP_FOLDER_ID || '');
-  const [backingUp, setBackingUp] = useState(false);
+  // Hub Summary
   const [hubSummary, setHubSummary] = useState<HubSummary | null>(null);
   const [hubJsonOpen, setHubJsonOpen] = useState(false);
   const [copiedHubUrl, setCopiedHubUrl] = useState(false);
@@ -240,25 +253,6 @@ export function AdminPanelView({
     };
   }, [data.config?.DISTRIBUTION_MODE, data.classSettings]);
 
-  const backupCooldownInfo = useMemo(() => {
-    const lastIso = data.config.LAST_MANUAL_BACKUP_AT || '';
-    if (!lastIso) {
-      return { inCooldown: false, remainMinutes: 0 };
-    }
-    const lastMs = new Date(lastIso).getTime();
-    if (!Number.isFinite(lastMs)) {
-      return { inCooldown: false, remainMinutes: 0 };
-    }
-    const elapsed = Date.now() - lastMs;
-    if (elapsed >= 0 && elapsed < BACKUP_COOLDOWN_MS) {
-      return {
-        inCooldown: true,
-        remainMinutes: Math.max(1, Math.ceil((BACKUP_COOLDOWN_MS - elapsed) / 60000)),
-      };
-    }
-    return { inCooldown: false, remainMinutes: 0 };
-  }, [data.config.LAST_MANUAL_BACKUP_AT]);
-
   const auditActors = useMemo(() => {
     return Array.from(new Set(data.auditLogs.map((l) => l.actor).filter(Boolean))).sort(
       (a, b) => a.localeCompare(b, 'ko')
@@ -285,10 +279,6 @@ export function AdminPanelView({
       );
     });
   }, [data.auditLogs, auditActorFilter, auditActionFilter, auditQuery]);
-
-  useEffect(() => {
-    setBackupFolderId(data.config.BACKUP_FOLDER_ID || '');
-  }, [data.config]);
 
   useEffect(() => {
     if (subTab === 'backup' && hubJsonOpen) {
@@ -470,15 +460,6 @@ export function AdminPanelView({
       setRolloverPhrase('');
     } finally {
       setRollingOver(false);
-    }
-  };
-
-  const handleRunBackup = async () => {
-    setBackingUp(true);
-    try {
-      await onManualBackup();
-    } finally {
-      setBackingUp(false);
     }
   };
 
@@ -744,6 +725,7 @@ export function AdminPanelView({
             ['models', '기기 모델 관리', Laptop],
             ['chargers', '충전함 관리', BatteryCharging],
             ['accounts', '계정 · PIN 관리', Users],
+            ['permissions', '역할 권한 설정', ShieldCheck],
             ['backup', '백업 & 복원', DatabaseBackup],
             ['audit', '감사로그', FileClock],
           ] as const
@@ -1015,129 +997,27 @@ export function AdminPanelView({
         </div>
       )}
 
+      {/* Sub-tab: Role Permissions Configuration */}
+      {subTab === 'permissions' && (
+        <RolePermissionsCard
+          rawConfig={data.config}
+          onSavePermissions={(next) =>
+            onUpdateConfig(ROLE_PERMISSIONS_CONFIG_KEY, JSON.stringify(next))
+          }
+        />
+      )}
+
       {/* Sub-tab: Backup & Restore + Collapsible Hub Summary + Separated Danger Zone */}
       {subTab === 'backup' && (
         <div className="space-y-6">
-          {/* Backup & Restore Main Card */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-            <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700">
-                  <DatabaseBackup className="h-5 w-5" />
-                </div>
-                <div>
-                  <h2 className="text-base font-bold text-slate-900">
-                    Google Drive 백업 &amp; 복원 안내
-                  </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    지정된 Google Drive 폴더로 전체 시트 스냅샷을 안전하게 백업하고, 필요 시 시트별 복원을 진행합니다.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {backupCooldownInfo.inCooldown ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 tabular-nums whitespace-nowrap">
-                    <Clock className="h-3.5 w-3.5" />
-                    쿨다운 대기 ({backupCooldownInfo.remainMinutes}분 남음)
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 whitespace-nowrap">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    백업 가능 (1시간 쿨다운)
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
-              {/* Left: Folder ID + Manual Backup Execution */}
-              <div className="space-y-4 lg:col-span-7">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Google Drive 백업 폴더 ID (<span className="font-mono">Config.BACKUP_FOLDER_ID</span>)
-                  </label>
-                  <div className="mt-1.5 flex gap-2">
-                    <input
-                      type="text"
-                      value={backupFolderId}
-                      onChange={(e) => setBackupFolderId(e.target.value)}
-                      placeholder="예: 1AbCdefGhIjKlMnOpQrStUvWxYz"
-                      className="h-10 flex-1 rounded-lg border border-slate-300 px-3 font-mono text-xs text-slate-900 focus:border-indigo-600 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => onUpdateConfig('BACKUP_FOLDER_ID', backupFolderId)}
-                      className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-                    >
-                      폴더 ID 저장
-                    </button>
-                  </div>
-                  <div className="mt-2 flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-600">
-                    <FolderOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                    <span>
-                      구글 드라이브 백업 폴더 URL(
-                      <span className="font-mono text-[11px] text-slate-700">
-                        drive.google.com/drive/folders/<strong>[폴더ID]</strong>
-                      </span>
-                      ) 끝부분의 ID를 입력하면 폴더명 검색 없이 해당 폴더로 즉시 사본이 저장됩니다.
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800">
-                      마지막 백업 일시
-                    </div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-slate-900 tabular-nums">
-                      {formatShortDate(data.config.LAST_MANUAL_BACKUP_AT || null)}
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-slate-500">
-                      수동 백업은 서버에서 1시간 쿨다운이 강제됩니다.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={backingUp}
-                    onClick={handleRunBackup}
-                    className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <DatabaseBackup className="h-4 w-4" />
-                    {backingUp ? '백업 실행 중...' : '수동 백업 실행'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Right: Restore Procedure Guide (Future Extensibility) */}
-              <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/50 p-4 lg:col-span-5">
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2">
-                    <Info className="h-4 w-4 text-indigo-600" />
-                    <h3 className="text-sm font-bold text-slate-900">
-                      시트 복원 절차 안내 (차후 원클릭 복원 확장용)
-                    </h3>
-                  </div>
-                  <p className="text-xs leading-relaxed text-slate-600">
-                    백업 파일(예: <span className="font-mono text-[11px]">디벗On_BACKUP_YYYYMMDD</span>)을 이용해 이전 시점으로 복원할 때는 아래 순서로 진행하세요.
-                  </p>
-                  <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-relaxed text-slate-700">
-                    <li>Google Drive 백업 폴더에서 복원할 날짜의 스프레드시트를 엽니다.</li>
-                    <li>
-                      복구 대상 시트(<span className="font-mono text-[11px]">Devices, Students, Inspections, Config</span> 등)의 데이터를 운영 시트에 덮어씁니다.
-                    </li>
-                    <li>
-                      반영 후 <span className="font-mono text-[11px]">Config.dataVersion</span> 값을 새 타임스탬프로 갱신하면 전 사용자 캐시가 즉시 동기화됩니다.
-                    </li>
-                  </ol>
-                </div>
-                <div className="mt-4 rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] font-medium text-indigo-800">
-                  자동 복원 시트 덮어쓰기 API는 향후 버전에서 본 영역에 추가될 예정입니다.
-                </div>
-              </div>
-            </div>
-          </div>
+          <BackupRestoreSection
+            config={data.config}
+            onManualBackup={onManualBackup}
+            onUpdateConfig={onUpdateConfig}
+            onRefreshBackups={onRefreshBackups}
+            onRestoreBackup={onRestoreBackup}
+            onDeleteBackup={onDeleteBackup}
+          />
 
           {/* Collapsible 1-line Hub Summary Banner (Default Collapsed) */}
           <section

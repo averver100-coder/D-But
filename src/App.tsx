@@ -4,6 +4,7 @@ import {
   ActiveTab,
   AppDataSnapshot,
   AuthSession,
+  BackupRecord,
   ChargerRecord,
   ChargerStatus,
   ClassSettingRecord,
@@ -16,6 +17,7 @@ import {
   DistributionMode,
   EnrollmentStatus,
   IssueStatus,
+  RolePermissionsConfig,
   StudentRecord,
   UserRecord,
   UserRole,
@@ -39,14 +41,19 @@ import { resolveStudentEmailDomain } from './utils/emailDomain';
 import {
   canCreateOrDeleteDevice,
   canEditDeviceMasterFields,
+  canEditDeviceStatusAndComponents,
   canManageAdmin,
   canManageStudents,
   canSwapDevice,
   canUploadCsv,
+  getEffectiveRolePermissions,
   isClassInUserScope,
   isDeviceInUserScope,
   isStatusAllowedForRole,
+  parseRolePermissions,
+  ROLE_PERMISSIONS_CONFIG_KEY,
 } from './utils/permissions';
+import { AUTO_BACKUP_ENABLED_KEY, parseBackupHistory } from './utils/backupPolicy';
 import { LoginView } from './components/LoginView';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { Footer } from './components/Footer';
@@ -70,8 +77,18 @@ interface NavTabDef {
   label: string;
 }
 
-function getAllowedTabs(role: UserRole): NavTabDef[] {
+function getAllowedTabs(
+  role: UserRole,
+  rolePermissions?: RolePermissionsConfig
+): NavTabDef[] {
   if (role === 'TEACHER') {
+    if (rolePermissions?.TEACHER.viewAllClasses) {
+      return [
+        { id: 'my-class', label: '내 반 디벗 현황' },
+        { id: 'devices', label: '기기·IP' },
+        { id: 'issues', label: '이슈 관리' },
+      ];
+    }
     return [{ id: 'my-class', label: '내 반 디벗 현황' }];
   }
   if (role === 'TUTOR') {
@@ -126,8 +143,10 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
     const restored = getSavedSession();
     if (!restored) return 'dashboard';
+    const cachedSnap = gasApi.getCachedSnapshot();
+    const cachedPerms = parseRolePermissions(cachedSnap?.config);
     return getSavedActiveTab(
-      getAllowedTabs(restored.role).map((t) => t.id),
+      getAllowedTabs(restored.role, cachedPerms).map((t) => t.id),
       getDefaultTab(restored.role)
     );
   });
@@ -385,6 +404,17 @@ export default function App() {
     [data?.config]
   );
 
+  // Live role permissions from Config.rolePermissions (ADMIN always full true)
+  const rolePermissions = useMemo(
+    () => parseRolePermissions(data?.config),
+    [data?.config]
+  );
+
+  const effectivePermissions = useMemo(
+    () => getEffectiveRolePermissions(session?.role, rolePermissions),
+    [session?.role, rolePermissions]
+  );
+
   // Derived Fleet Analytics (scoped to active distribution policy)
   const anomalyMap = useMemo(
     () =>
@@ -419,32 +449,36 @@ export default function App() {
 
   const scopedDevices = useMemo(() => {
     if (!data || !session) return [];
-    if (session.role === 'ADMIN') return data.devices;
-    return data.devices.filter((d) => isDeviceInUserScope(session, d));
-  }, [data, session]);
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return data.devices;
+    return data.devices.filter((d) => isDeviceInUserScope(session, d, rolePermissions));
+  }, [data, session, effectivePermissions.viewAllClasses, rolePermissions]);
 
   const scopedClassSummaries = useMemo(() => {
     if (!session) return [];
-    if (session.role === 'ADMIN') return classSummaries;
-    return classSummaries.filter((c) => isClassInUserScope(session, c.grade, c.classNum));
-  }, [session, classSummaries]);
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return classSummaries;
+    return classSummaries.filter((c) =>
+      isClassInUserScope(session, c.grade, c.classNum, rolePermissions)
+    );
+  }, [session, classSummaries, effectivePermissions.viewAllClasses, rolePermissions]);
 
   const scopedStudents = useMemo(() => {
     if (!data || !session) return [];
-    if (session.role === 'ADMIN') return data.students;
-    return data.students.filter((s) => isClassInUserScope(session, s.grade, s.classNum));
-  }, [data, session]);
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return data.students;
+    return data.students.filter((s) =>
+      isClassInUserScope(session, s.grade, s.classNum, rolePermissions)
+    );
+  }, [data, session, effectivePermissions.viewAllClasses, rolePermissions]);
 
   const scopedIssues = useMemo(() => {
     if (!data || !session) return [];
-    if (session.role === 'ADMIN') return data.issues;
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return data.issues;
     const allowedDeviceIds = new Set(scopedDevices.map((d) => d.deviceId));
     return data.issues.filter((iss) => allowedDeviceIds.has(iss.deviceId));
-  }, [data, session, scopedDevices]);
+  }, [data, session, effectivePermissions.viewAllClasses, scopedDevices]);
 
   const scopedDashboardData = useMemo<AppDataSnapshot | null>(() => {
     if (!data || !session) return null;
-    if (session.role === 'ADMIN' || (session.role === 'TUTOR' && session.grade == null)) {
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) {
       return data;
     }
     return {
@@ -453,7 +487,7 @@ export default function App() {
       students: scopedStudents,
       issues: scopedIssues,
     };
-  }, [data, session, scopedDevices, scopedStudents, scopedIssues]);
+  }, [data, session, effectivePermissions.viewAllClasses, scopedDevices, scopedStudents, scopedIssues]);
 
   const requireAdminOrReject = useCallback(
     (actionLabel: string): boolean => {
@@ -468,25 +502,25 @@ export default function App() {
 
   const handleOpenDeviceDetail = useCallback(
     (device: DeviceRecord) => {
-      if (!isDeviceInUserScope(session, device)) {
+      if (!isDeviceInUserScope(session, device, rolePermissions)) {
         showToast('error', '담당 범위에 속하지 않은 기기에는 접근할 수 없습니다.');
         return;
       }
       setDetailTarget(device);
     },
-    [session, showToast]
+    [session, rolePermissions, showToast]
   );
 
   const handleOpenDeviceEditor = useCallback(
     (device: DeviceRecord) => {
-      if (!isDeviceInUserScope(session, device)) {
+      if (!isDeviceInUserScope(session, device, rolePermissions)) {
         showToast('error', '담당 범위에 속하지 않은 기기는 수정할 수 없습니다.');
         return;
       }
       setCreateDeviceOpen(false);
       setIpEditTarget(device);
     },
-    [session, showToast]
+    [session, rolePermissions, showToast]
   );
 
   const handleOpenCreateDeviceModal = useCallback(() => {
@@ -617,17 +651,22 @@ export default function App() {
     enrollmentStatus?: string;
     note: string;
   }) => {
-    if (!session || !canEditDeviceMasterFields(session.role)) {
-      showToast('error', '기기 마스터 정보 및 무선 IP 수정은 최고관리자만 가능합니다.');
-      throw new Error('최고관리자 권한이 필요합니다.');
+    if (!session || !canEditDeviceMasterFields(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 기기 마스터 정보 수정 권한이 없습니다.');
+      throw new Error('기기 마스터 정보 수정 권한이 필요합니다.');
     }
     try {
       const existingDevice = data?.devices.find((d) => d.deviceId === params.deviceId);
+      if (existingDevice && !isDeviceInUserScope(session, existingDevice, rolePermissions)) {
+        showToast('error', '담당 범위에 속하지 않은 기기는 수정할 수 없습니다.');
+        throw new Error('권한 범위를 벗어난 요청입니다.');
+      }
       const { components, ...networkParams } = params;
       let snap = await gasApi.updateDeviceNetwork(session, networkParams);
       if (
         components &&
         existingDevice &&
+        canEditDeviceStatusAndComponents(session.role, rolePermissions) &&
         (components.pen !== existingDevice.components.pen ||
           components.case !== existingDevice.components.case ||
           components.charger !== existingDevice.components.charger ||
@@ -653,12 +692,16 @@ export default function App() {
     note: string;
   }) => {
     if (!session) return;
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 기기 상태·구성품 체크 권한이 없습니다.');
+      throw new Error('기기 상태·구성품 체크 권한이 필요합니다.');
+    }
     const target = data?.devices.find((d) => d.deviceId === params.deviceId);
-    if (!target || !isDeviceInUserScope(session, target)) {
+    if (!target || !isDeviceInUserScope(session, target, rolePermissions)) {
       showToast('error', '담당 범위에 속하지 않은 기기의 상태는 변경할 수 없습니다.');
       throw new Error('권한 범위를 벗어난 요청입니다.');
     }
-    if (!isStatusAllowedForRole(session.role, params.status, target.status)) {
+    if (!isStatusAllowedForRole(session.role, params.status, target.status, rolePermissions)) {
       showToast('error', '선택한 기기 상태는 최고관리자만 변경할 수 있습니다.');
       throw new Error('허용되지 않은 기기 상태입니다.');
     }
@@ -682,7 +725,11 @@ export default function App() {
     key: 'pen' | 'case' | 'charger' | 'handedOut'
   ) => {
     if (!session) return;
-    if (!isDeviceInUserScope(session, device)) {
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 구성품 체크 권한이 없습니다.');
+      return;
+    }
+    if (!isDeviceInUserScope(session, device, rolePermissions)) {
       showToast('error', '담당 학급 기기만 구성품 체크를 변경할 수 있습니다.');
       return;
     }
@@ -735,7 +782,11 @@ export default function App() {
     }[];
   }) => {
     if (!session) return;
-    if (!isClassInUserScope(session, params.grade, params.classNum)) {
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 기기 상태·구성품 체크 권한이 없습니다.');
+      return;
+    }
+    if (!isClassInUserScope(session, params.grade, params.classNum, rolePermissions)) {
       showToast('error', '담당 범위에 속하지 않은 학급의 점검 기록은 저장할 수 없습니다.');
       return;
     }
@@ -758,11 +809,16 @@ export default function App() {
     linkedCharger?: ChargerRecord;
   }) => {
     if (!session) return;
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 점검 상태 저장 권한이 없습니다.');
+      throw new Error('점검 상태 저장 권한이 필요합니다.');
+    }
     if (
       !isClassInUserScope(
         session,
         params.classSummary.grade,
-        params.classSummary.classNum
+        params.classSummary.classNum,
+        rolePermissions
       )
     ) {
       showToast('error', '담당 범위에 속하지 않은 학급의 충전함 상태는 저장할 수 없습니다.');
@@ -811,8 +867,12 @@ export default function App() {
     actionMemo = ''
   ) => {
     if (!session) return;
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 이슈 접수 권한이 없습니다.');
+      throw new Error('이슈 접수 권한이 필요합니다.');
+    }
     const target = data?.devices.find((d) => d.deviceId === deviceId);
-    if (target && !isDeviceInUserScope(session, target)) {
+    if (target && !isDeviceInUserScope(session, target, rolePermissions)) {
       showToast('error', '담당 범위에 속하지 않은 기기의 이슈는 접수할 수 없습니다.');
       throw new Error('권한 범위를 벗어난 요청입니다.');
     }
@@ -832,11 +892,15 @@ export default function App() {
     actionMemo: string
   ) => {
     if (!session) return;
+    if (!canEditDeviceStatusAndComponents(session.role, rolePermissions)) {
+      showToast('error', '현재 역할에는 이슈 상태·메모 수정 권한이 없습니다.');
+      return;
+    }
     const targetIssue = data?.issues.find((i) => i.id === id);
     const targetDev = targetIssue
       ? data?.devices.find((d) => d.deviceId === targetIssue.deviceId)
       : undefined;
-    if (targetDev && !isDeviceInUserScope(session, targetDev)) {
+    if (targetDev && !isDeviceInUserScope(session, targetDev, rolePermissions)) {
       showToast('error', '담당 범위에 속하지 않은 이슈는 수정할 수 없습니다.');
       return;
     }
@@ -1060,12 +1124,65 @@ export default function App() {
     }
   };
 
+  const handleRefreshBackups = async (): Promise<BackupRecord[]> => {
+    if (!session || !requireAdminOrReject('백업 목록 조회')) {
+      return parseBackupHistory(data?.config);
+    }
+    try {
+      const res = await gasApi.listBackups(session);
+      if (res.snapshot) {
+        setData(res.snapshot);
+      }
+      showToast('info', `백업 목록을 동기화했습니다. (${res.backups.length}건)`);
+      return res.backups;
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '백업 목록 조회 실패');
+      return parseBackupHistory(data?.config);
+    }
+  };
+
+  const handleRestoreBackup = async (backupId: string) => {
+    if (!session || !requireAdminOrReject('백업 복원')) return;
+    try {
+      const res = await gasApi.restoreBackup(session, backupId);
+      setData(res.snapshot);
+      showToast('success', res.message);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '백업 복원 실패');
+    }
+  };
+
+  const handleDeleteBackup = async (backupId: string) => {
+    if (!session || !requireAdminOrReject('백업 삭제')) return;
+    try {
+      const res = await gasApi.deleteBackup(session, backupId);
+      setData(res.snapshot);
+      showToast('success', res.message);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '백업 삭제 실패');
+    }
+  };
+
   const handleUpdateConfig = async (key: string, value: string) => {
     if (!session || !requireAdminOrReject('시스템 설정 변경')) return;
     try {
       const snap = await gasApi.updateConfig(session, key, value);
-      setData(snap);
-      showToast('success', `${key} 설정이 저장되었습니다.`);
+      setData({
+        ...snap,
+        config: {
+          ...snap.config,
+          [key]: value,
+        },
+      });
+      const toastMsg =
+        key === ROLE_PERMISSIONS_CONFIG_KEY
+          ? '역할별 권한 설정이 저장되어 즉시 반영되었습니다.'
+          : key === AUTO_BACKUP_ENABLED_KEY
+          ? value === 'true'
+            ? '자동 백업이 활성화되었습니다.'
+            : '자동 백업이 비활성화되었습니다.'
+          : `${key} 설정이 저장되었습니다.`;
+      showToast('success', toastMsg);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : '설정 저장 실패');
     }
@@ -1188,7 +1305,10 @@ export default function App() {
     }
   };
 
-  const allowedTabs = session ? getAllowedTabs(session.role) : [];
+  const allowedTabs = session ? getAllowedTabs(session.role, rolePermissions) : [];
+  const canOpenStudentRoster = Boolean(
+    session && (session.role !== 'TEACHER' || effectivePermissions.viewAllClasses)
+  );
   const safeActiveTab: ActiveTab = session
     ? allowedTabs.some((t) => t.id === activeTab)
       ? activeTab
@@ -1239,7 +1359,7 @@ export default function App() {
                   </button>
                 );
               })}
-              {session.role !== 'TEACHER' && (
+              {canOpenStudentRoster && (
                 <button
                   type="button"
                   onClick={() => setStudentRosterOpen(true)}
@@ -1325,7 +1445,7 @@ export default function App() {
                   </button>
                 );
               })}
-              {session.role !== 'TEACHER' && (
+              {canOpenStudentRoster && (
                 <button
                   type="button"
                   onClick={() => setStudentRosterOpen(true)}
@@ -1363,6 +1483,7 @@ export default function App() {
               {safeActiveTab === 'my-class' && session.role === 'TEACHER' && (
                 <ClassDetailView
                   session={session}
+                  permissions={effectivePermissions}
                   classSummary={teacherClassSummary}
                   chargers={data.chargers}
                   anomalyMap={anomalyMap}
@@ -1375,12 +1496,14 @@ export default function App() {
                   onReportIssue={(deviceId, symptom) =>
                     handleCreateIssue(deviceId, symptom)
                   }
+                  onNotify={showToast}
                 />
               )}
 
               {safeActiveTab === 'dashboard' && session.role !== 'TEACHER' && scopedDashboardData && (
                 <DashboardView
                   role={session.role}
+                  permissions={effectivePermissions}
                   data={scopedDashboardData}
                   classSummaries={scopedClassSummaries}
                   anomalyMap={anomalyMap}
@@ -1402,6 +1525,7 @@ export default function App() {
               {safeActiveTab === 'inspection' && session.role !== 'TEACHER' && (
                 <InspectionView
                   role={session.role}
+                  permissions={effectivePermissions}
                   classSummaries={scopedClassSummaries}
                   chargers={data.chargers}
                   inspections={data.inspections}
@@ -1419,38 +1543,42 @@ export default function App() {
                 />
               )}
 
-              {safeActiveTab === 'issues' && session.role !== 'TEACHER' && (
-                <IssuesView
-                  role={session.role}
-                  issues={scopedIssues}
-                  devices={scopedDevices}
-                  spareCount={spareDevices.length}
-                  onCreateIssue={handleCreateIssue}
-                  onUpdateIssue={handleUpdateIssue}
-                  onOpenSwapModal={handleOpenSwapModalGuarded}
-                />
-              )}
+              {safeActiveTab === 'issues' &&
+                allowedTabs.some((t) => t.id === 'issues') && (
+                  <IssuesView
+                    role={session.role}
+                    permissions={effectivePermissions}
+                    issues={scopedIssues}
+                    devices={scopedDevices}
+                    spareCount={spareDevices.length}
+                    onCreateIssue={handleCreateIssue}
+                    onUpdateIssue={handleUpdateIssue}
+                    onOpenSwapModal={handleOpenSwapModalGuarded}
+                  />
+                )}
 
-              {safeActiveTab === 'devices' && session.role !== 'TEACHER' && (
-                <DevicesView
-                  role={session.role}
-                  devices={scopedDevices}
-                  anomalyMap={anomalyMap}
-                  commonWifiId={commonWifiId}
-                  commonWifiPw={commonWifiPw}
-                  initialFilter={devicesFilter}
-                  initialQuery={devicesQuery}
-                  onCopyNetwork={handleCopyNetwork}
-                  onCopyCommonWifi={handleCopyCommonWifi}
-                  onSaveCommonWifi={handleSaveCommonWifi}
-                  onOpenDetail={handleOpenDeviceDetail}
-                  onOpenCreateDevice={handleOpenCreateDeviceModal}
-                  onOpenIpEdit={handleOpenDeviceEditor}
-                  onOpenSwapModal={handleOpenSwapModalGuarded}
-                  onOpenCsvModal={handleOpenCsvModalGuarded}
-                  onNotify={showToast}
-                />
-              )}
+              {safeActiveTab === 'devices' &&
+                allowedTabs.some((t) => t.id === 'devices') && (
+                  <DevicesView
+                    role={session.role}
+                    permissions={effectivePermissions}
+                    devices={scopedDevices}
+                    anomalyMap={anomalyMap}
+                    commonWifiId={commonWifiId}
+                    commonWifiPw={commonWifiPw}
+                    initialFilter={devicesFilter}
+                    initialQuery={devicesQuery}
+                    onCopyNetwork={handleCopyNetwork}
+                    onCopyCommonWifi={handleCopyCommonWifi}
+                    onSaveCommonWifi={handleSaveCommonWifi}
+                    onOpenDetail={handleOpenDeviceDetail}
+                    onOpenCreateDevice={handleOpenCreateDeviceModal}
+                    onOpenIpEdit={handleOpenDeviceEditor}
+                    onOpenSwapModal={handleOpenSwapModalGuarded}
+                    onOpenCsvModal={handleOpenCsvModalGuarded}
+                    onNotify={showToast}
+                  />
+                )}
 
               {safeActiveTab === 'admin' && canManageAdmin(session.role) && (
                 <AdminPanelView
@@ -1470,6 +1598,9 @@ export default function App() {
                   onOpenCsvModal={handleOpenCsvModalGuarded}
                   onRollover={handleRollover}
                   onManualBackup={handleManualBackup}
+                  onRefreshBackups={handleRefreshBackups}
+                  onRestoreBackup={handleRestoreBackup}
+                  onDeleteBackup={handleDeleteBackup}
                   onUpdateConfig={handleUpdateConfig}
                   onSaveDistributionPolicy={handleSaveDistributionPolicy}
                 />
@@ -1496,6 +1627,7 @@ export default function App() {
       {session && (
         <DeviceDetailModal
           role={session.role}
+          permissions={effectivePermissions}
           device={detailTarget}
           anomalies={detailTarget ? anomalyMap.get(detailTarget.deviceId) : undefined}
           commonWifiId={commonWifiId}
@@ -1509,6 +1641,7 @@ export default function App() {
       {session && (
         <IpEditModal
           role={session.role}
+          permissions={effectivePermissions}
           device={ipEditTarget}
           createOpen={canCreateOrDeleteDevice(session.role) && createDeviceOpen}
           allDevices={data?.devices ?? []}
@@ -1536,7 +1669,7 @@ export default function App() {
         />
       )}
 
-      {session && session.role !== 'TEACHER' && (
+      {session && canOpenStudentRoster && (
         <StudentRosterModal
           role={session.role}
           open={studentRosterOpen}
