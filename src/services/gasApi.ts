@@ -933,8 +933,10 @@ async function postGas<TResult = Record<string, unknown>>(
     throw new Error(errMsg);
   }
 
-  if (res.data) {
+  if (res.data && typeof res.data === 'object' && Array.isArray((res.data as AppDataSnapshot).devices)) {
     res.data = persistSnapshotCache(res.data);
+  } else {
+    res.data = undefined;
   }
   return res;
 }
@@ -951,6 +953,13 @@ export const gasApi = {
       cachedVersion = stored.dataVersion || null;
     }
     return stored;
+  },
+
+  /**
+   * 낙관적 업데이트 또는 롤백 결과를 메모리/localStorage 캐시에 즉시 반영
+   */
+  syncLocalSnapshotCache(snapshot: AppDataSnapshot): AppDataSnapshot {
+    return persistSnapshotCache(snapshot);
   },
 
   /**
@@ -1620,60 +1629,67 @@ export const gasApi = {
       deviceId: cleanId,
       status: resolvedStatus,
     });
-    if (res.data) return res.data;
 
-    try {
-      return await this.fetchBootstrap(true);
-    } catch (bootstrapErr) {
-      // 서버 POST 저장은 이미 성공했으므로, 일시적 스냅샷 재조회 실패 시 로컬 스냅샷에 즉시 반영
-      const fallbackBase = this.getCachedSnapshot();
-      if (!fallbackBase) throw bootstrapErr;
-      const newDevice: DeviceRecord = {
-        deviceId: cleanId,
-        serial: params.serial.trim(),
-        modelId: params.modelId || '',
-        purchaseYear: params.purchaseYear ?? null,
-        deviceType: params.deviceType.trim(),
-        brand: (params.brand || '').trim(),
-        manufacturer: (params.manufacturer || '').trim(),
-        modelName: (params.modelName || '').trim() || params.deviceType.trim(),
-        location: params.location || '교실',
-        grade: params.location === '교실' ? params.grade ?? null : null,
-        classNum: params.location === '교실' ? params.classNum ?? null : null,
-        studentNo: params.location === '교실' ? params.studentNo ?? null : null,
-        studentId: params.location === '교실' ? cleanSid : '',
-        studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
-        email: (params.email || '').trim(),
-        enrollmentStatus:
-          params.location === '교실' ? params.enrollmentStatus || '재학' : '',
-        ip: params.ip.trim(),
-        status: resolvedStatus,
-        components: params.components
-          ? { ...params.components }
-          : {
-              pen: true,
-              case: true,
-              charger: true,
-              handedOut: params.location === '교실' && !isUnassigned,
-            },
-        note: (params.note || '').trim(),
-      };
-      const nextVersion = res.dataVersion || new Date().toISOString();
-      const merged = persistSnapshotCache({
-        ...fallbackBase,
-        devices: [
-          ...fallbackBase.devices.filter((d) => d.deviceId !== newDevice.deviceId),
-          newDevice,
-        ],
-        config: {
-          ...fallbackBase.config,
-          dataVersion: nextVersion,
-        },
+    // 저장 직후 전체 bootstrap 재조회 없이 로컬 스냅샷 갱신으로 마무리
+    const baseSnapshot = res.data ?? this.getCachedSnapshot();
+    const newDevice: DeviceRecord = {
+      deviceId: cleanId,
+      serial: params.serial.trim(),
+      modelId: params.modelId || '',
+      purchaseYear: params.purchaseYear ?? null,
+      deviceType: params.deviceType.trim(),
+      brand: (params.brand || '').trim(),
+      manufacturer: (params.manufacturer || '').trim(),
+      modelName: (params.modelName || '').trim() || params.deviceType.trim(),
+      location: params.location || '교실',
+      grade: params.location === '교실' ? params.grade ?? null : null,
+      classNum: params.location === '교실' ? params.classNum ?? null : null,
+      studentNo: params.location === '교실' ? params.studentNo ?? null : null,
+      studentId: params.location === '교실' ? cleanSid : '',
+      studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+      email: (params.email || '').trim(),
+      enrollmentStatus:
+        params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+      ip: params.ip.trim(),
+      status: resolvedStatus,
+      components: params.components
+        ? { ...params.components }
+        : {
+            pen: true,
+            case: true,
+            charger: true,
+            handedOut: params.location === '교실' && !isUnassigned,
+          },
+      note: (params.note || '').trim(),
+    };
+    const nextVersion = res.dataVersion || baseSnapshot?.dataVersion || new Date().toISOString();
+    if (!baseSnapshot) {
+      return persistSnapshotCache({
+        users: [],
+        students: [],
+        deviceModels: [],
+        chargers: [],
+        classSettings: [],
+        devices: [newDevice],
+        inspections: [],
+        issues: [],
+        auditLogs: [],
+        config: normalizeConfigMap({ dataVersion: nextVersion }, nextVersion),
         dataVersion: nextVersion,
       });
-      void this.fetchBootstrap(true).catch(() => {});
-      return merged;
     }
+    return persistSnapshotCache({
+      ...baseSnapshot,
+      devices: [
+        ...baseSnapshot.devices.filter((d) => d.deviceId !== newDevice.deviceId),
+        newDevice,
+      ],
+      config: {
+        ...baseSnapshot.config,
+        dataVersion: nextVersion,
+      },
+      dataVersion: nextVersion,
+    });
   },
 
   /**
@@ -1720,9 +1736,15 @@ export const gasApi = {
         const cleanSid = params.studentId.trim();
         target.studentId = cleanSid;
         const parsed = parseStudentId(cleanSid);
-        if (parsed.grade) target.grade = parsed.grade;
-        if (parsed.classNum) target.classNum = parsed.classNum;
-        if (parsed.studentNo) target.studentNo = parsed.studentNo;
+        if (!cleanSid && (params.location === '보관' || params.status === '예비 보관')) {
+          target.grade = null;
+          target.classNum = null;
+          target.studentNo = null;
+        } else {
+          if (parsed.grade) target.grade = parsed.grade;
+          if (parsed.classNum) target.classNum = parsed.classNum;
+          if (parsed.studentNo) target.studentNo = parsed.studentNo;
+        }
       }
       if (params.studentName !== undefined) target.studentName = params.studentName.trim();
       if (params.email !== undefined) target.email = params.email.trim();
@@ -1738,7 +1760,7 @@ export const gasApi = {
         `${target.deviceId} IP(${prevIp} → ${target.ip || '미설정'}), ${target.purchaseYear ?? '-'}년형 ${target.modelName || target.deviceType}`
       );
       bumpMockVersion();
-      return this.fetchBootstrap(true);
+      return persistSnapshotCache(cloneSnapshotFromMock());
     }
 
     const res = await postGas({
@@ -1747,59 +1769,59 @@ export const gasApi = {
       role: session.role,
       ...params,
     });
-    if (res.data) return res.data;
 
-    try {
-      return await this.fetchBootstrap(true);
-    } catch (bootstrapErr) {
-      const fallbackBase = this.getCachedSnapshot();
-      if (!fallbackBase) throw bootstrapErr;
-      const nextVersion = res.dataVersion || new Date().toISOString();
-      const merged = persistSnapshotCache({
-        ...fallbackBase,
-        devices: fallbackBase.devices.map((d) => {
-          if (d.deviceId !== params.deviceId) return d;
-          const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
-          const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
-          return {
-            ...d,
-            ip: params.ip.trim(),
-            serial: params.serial !== undefined ? params.serial.trim() : d.serial,
-            modelId: params.modelId !== undefined ? params.modelId : d.modelId,
-            purchaseYear: params.purchaseYear !== undefined ? params.purchaseYear : d.purchaseYear,
-            deviceType:
-              params.deviceType !== undefined && params.deviceType.trim()
-                ? params.deviceType.trim()
-                : d.deviceType,
-            brand: params.brand !== undefined ? params.brand.trim() : d.brand,
-            manufacturer:
-              params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
-            modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
-            location: params.location !== undefined ? params.location : d.location,
-            status: params.status !== undefined ? params.status : d.status,
-            studentId: cleanSid,
-            grade: parsed?.grade ?? d.grade,
-            classNum: parsed?.classNum ?? d.classNum,
-            studentNo: parsed?.studentNo ?? d.studentNo,
-            studentName:
-              params.studentName !== undefined ? params.studentName.trim() : d.studentName,
-            email: params.email !== undefined ? params.email.trim() : d.email,
-            enrollmentStatus:
-              params.enrollmentStatus !== undefined
-                ? params.enrollmentStatus.trim()
-                : d.enrollmentStatus,
-            note: params.note !== undefined ? params.note : d.note,
-          };
-        }),
-        config: {
-          ...fallbackBase.config,
-          dataVersion: nextVersion,
-        },
-        dataVersion: nextVersion,
-      });
-      void this.fetchBootstrap(true).catch(() => {});
-      return merged;
+    // 저장 직후 전체 bootstrap 재조회 없이 로컬 스냅샷 갱신으로 마무리
+    const baseSnapshot = res.data ?? this.getCachedSnapshot();
+    const nextVersion = res.dataVersion || baseSnapshot?.dataVersion || new Date().toISOString();
+    if (!baseSnapshot) {
+      return normalizeSnapshot({ dataVersion: nextVersion });
     }
+    return persistSnapshotCache({
+      ...baseSnapshot,
+      devices: baseSnapshot.devices.map((d) => {
+        if (d.deviceId !== params.deviceId) return d;
+        const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
+        const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
+        const clearClassFields =
+          params.studentId !== undefined &&
+          !cleanSid &&
+          (params.location === '보관' || params.status === '예비 보관');
+        return {
+          ...d,
+          ip: params.ip.trim(),
+          serial: params.serial !== undefined ? params.serial.trim() : d.serial,
+          modelId: params.modelId !== undefined ? params.modelId : d.modelId,
+          purchaseYear: params.purchaseYear !== undefined ? params.purchaseYear : d.purchaseYear,
+          deviceType:
+            params.deviceType !== undefined && params.deviceType.trim()
+              ? params.deviceType.trim()
+              : d.deviceType,
+          brand: params.brand !== undefined ? params.brand.trim() : d.brand,
+          manufacturer:
+            params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
+          modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
+          location: params.location !== undefined ? params.location : d.location,
+          status: params.status !== undefined ? params.status : d.status,
+          studentId: cleanSid,
+          grade: clearClassFields ? null : parsed?.grade ?? d.grade,
+          classNum: clearClassFields ? null : parsed?.classNum ?? d.classNum,
+          studentNo: clearClassFields ? null : parsed?.studentNo ?? d.studentNo,
+          studentName:
+            params.studentName !== undefined ? params.studentName.trim() : d.studentName,
+          email: params.email !== undefined ? params.email.trim() : d.email,
+          enrollmentStatus:
+            params.enrollmentStatus !== undefined
+              ? params.enrollmentStatus.trim()
+              : d.enrollmentStatus,
+          note: params.note !== undefined ? params.note : d.note,
+        };
+      }),
+      config: {
+        ...baseSnapshot.config,
+        dataVersion: nextVersion,
+      },
+      dataVersion: nextVersion,
+    });
   },
 
   /**
@@ -1830,7 +1852,7 @@ export const gasApi = {
         `${target.deviceId} (${target.status}, 배부=${target.components.handedOut ? '완료' : '회수'})`
       );
       bumpMockVersion();
-      return this.fetchBootstrap(true);
+      return persistSnapshotCache(cloneSnapshotFromMock());
     }
 
     const res = await postGas({
@@ -1839,7 +1861,31 @@ export const gasApi = {
       role: session.role,
       ...params,
     });
-    return res.data ?? this.fetchBootstrap(true);
+
+    // 저장 직후 전체 bootstrap 재조회 없이 로컬 스냅샷 갱신으로 마무리
+    const baseSnapshot = res.data ?? this.getCachedSnapshot();
+    const nextVersion = res.dataVersion || baseSnapshot?.dataVersion || new Date().toISOString();
+    if (!baseSnapshot) {
+      return normalizeSnapshot({ dataVersion: nextVersion });
+    }
+    return persistSnapshotCache({
+      ...baseSnapshot,
+      devices: baseSnapshot.devices.map((d) => {
+        if (d.deviceId !== params.deviceId) return d;
+        return {
+          ...d,
+          status: params.status ?? d.status,
+          location: params.location ?? d.location,
+          components: params.components ? { ...params.components } : d.components,
+          note: params.note !== undefined ? params.note : d.note,
+        };
+      }),
+      config: {
+        ...baseSnapshot.config,
+        dataVersion: nextVersion,
+      },
+      dataVersion: nextVersion,
+    });
   },
 
   /**

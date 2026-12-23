@@ -38,6 +38,7 @@ import {
 import { detectFleetIpAnomalies } from './utils/ipValidation';
 import { buildClassSummaries } from './utils/classAggregator';
 import { resolveStudentEmailDomain } from './utils/emailDomain';
+import { isUnassignedDeviceId, parseStudentId } from './utils/gradeClassSort';
 import {
   canCreateOrDeleteDevice,
   canEditDeviceMasterFields,
@@ -588,7 +589,7 @@ export default function App() {
     }
   }, [commonWifiId, commonWifiPw, showToast]);
 
-  // Mutation wrappers
+  // Mutation wrappers (Optimistic UI: 즉시 로컬 반영 + 모달 닫힘 + 백그라운드 서버 저장 + 실패 시 롤백)
   const handleCreateDevice = async (params: {
     deviceId: string;
     serial: string;
@@ -615,21 +616,99 @@ export default function App() {
       showToast('error', '기기 신규 등록은 최고관리자만 가능합니다.');
       throw new Error('최고관리자 권한이 필요합니다.');
     }
-    try {
-      const snap = await gasApi.createDevice(session, params);
-      setData(snap);
-      const isUnassigned =
-        params.status === '미배정' || /^UNASSIGNED-/i.test(params.deviceId.trim());
-      showToast(
-        'success',
-        isUnassigned
-          ? `${params.studentName || params.studentId} 학생이 기기 미배정 상태로 등록되었습니다.`
-          : `${params.deviceId} 기기가 신규 등록되었습니다.`
-      );
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '기기 등록 실패');
-      throw err;
+
+    const cleanSid = (params.studentId || '').trim();
+    const rawId = params.deviceId.trim();
+    const cleanId =
+      rawId || (params.location === '교실' && cleanSid ? `UNASSIGNED-${cleanSid}` : '');
+    if (!cleanId) {
+      showToast('error', '관리번호 또는 학생 학번을 입력해 주세요.');
+      throw new Error('관리번호 또는 학생 학번을 입력해 주세요.');
     }
+    if (data?.devices.some((d) => d.deviceId === cleanId)) {
+      const msg = `이미 등록된 관리번호입니다: ${cleanId}`;
+      showToast('error', msg);
+      throw new Error(msg);
+    }
+
+    const isUnassigned = !rawId || isUnassignedDeviceId(cleanId) || params.status === '미배정';
+    const resolvedStatus: DeviceStatus = params.status || (isUnassigned ? '미배정' : '정상');
+    const optimisticDevice: DeviceRecord = {
+      deviceId: cleanId,
+      serial: params.serial.trim(),
+      modelId: params.modelId || '',
+      purchaseYear: params.purchaseYear ?? null,
+      deviceType: params.deviceType.trim(),
+      brand: (params.brand || '').trim(),
+      manufacturer: (params.manufacturer || '').trim(),
+      modelName: (params.modelName || '').trim() || params.deviceType.trim(),
+      location: params.location || '교실',
+      grade: params.location === '교실' ? params.grade ?? null : null,
+      classNum: params.location === '교실' ? params.classNum ?? null : null,
+      studentNo: params.location === '교실' ? params.studentNo ?? null : null,
+      studentId: params.location === '교실' ? cleanSid : '',
+      studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+      email: (params.email || '').trim(),
+      enrollmentStatus: params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+      ip: params.ip.trim(),
+      status: resolvedStatus,
+      components: params.components
+        ? { ...params.components }
+        : {
+            pen: true,
+            case: true,
+            charger: true,
+            handedOut: params.location === '교실' && !isUnassigned,
+          },
+      note: (params.note || '').trim(),
+    };
+
+    // 1) 낙관적 업데이트: 즉시 로컬 devices 목록에 추가
+    setData((prev) => {
+      if (!prev) return prev;
+      const next: AppDataSnapshot = {
+        ...prev,
+        devices: [
+          ...prev.devices.filter((d) => d.deviceId !== optimisticDevice.deviceId),
+          optimisticDevice,
+        ],
+      };
+      gasApi.syncLocalSnapshotCache(next);
+      return next;
+    });
+
+    // 2) 서버(GAS) 저장은 백그라운드 실행 (모달은 호출 즉시 닫힘)
+    void (async () => {
+      try {
+        const snap = await gasApi.createDevice(session, params);
+        const serverVer = snap.dataVersion;
+        if (serverVer) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const synced: AppDataSnapshot = {
+              ...prev,
+              config: { ...prev.config, dataVersion: serverVer },
+              dataVersion: serverVer,
+            };
+            gasApi.syncLocalSnapshotCache(synced);
+            return synced;
+          });
+        }
+        showToast('success', '저장되었습니다');
+      } catch (err) {
+        // 실패 시 추가했던 기기 롤백
+        setData((prev) => {
+          if (!prev) return prev;
+          const rolledBack: AppDataSnapshot = {
+            ...prev,
+            devices: prev.devices.filter((d) => d.deviceId !== optimisticDevice.deviceId),
+          };
+          gasApi.syncLocalSnapshotCache(rolledBack);
+          return rolledBack;
+        });
+        showToast('error', err instanceof Error ? err.message : '기기 등록에 실패했습니다.');
+      }
+    })();
   };
 
   const handleSaveIpEdit = async (params: {
@@ -655,34 +734,130 @@ export default function App() {
       showToast('error', '현재 역할에는 기기 마스터 정보 수정 권한이 없습니다.');
       throw new Error('기기 마스터 정보 수정 권한이 필요합니다.');
     }
-    try {
-      const existingDevice = data?.devices.find((d) => d.deviceId === params.deviceId);
-      if (existingDevice && !isDeviceInUserScope(session, existingDevice, rolePermissions)) {
-        showToast('error', '담당 범위에 속하지 않은 기기는 수정할 수 없습니다.');
-        throw new Error('권한 범위를 벗어난 요청입니다.');
-      }
-      const { components, ...networkParams } = params;
-      let snap = await gasApi.updateDeviceNetwork(session, networkParams);
-      if (
-        components &&
+
+    const existingDevice = data?.devices.find((d) => d.deviceId === params.deviceId);
+    if (existingDevice && !isDeviceInUserScope(session, existingDevice, rolePermissions)) {
+      showToast('error', '담당 범위에 속하지 않은 기기는 수정할 수 없습니다.');
+      throw new Error('권한 범위를 벗어난 요청입니다.');
+    }
+
+    const previousDevice: DeviceRecord | null = existingDevice
+      ? { ...existingDevice, components: { ...existingDevice.components } }
+      : null;
+
+    const { components, ...networkParams } = params;
+    const shouldUpdateComponents = Boolean(
+      components &&
         existingDevice &&
         canEditDeviceStatusAndComponents(session.role, rolePermissions) &&
         (components.pen !== existingDevice.components.pen ||
           components.case !== existingDevice.components.case ||
           components.charger !== existingDevice.components.charger ||
           (components.handedOut !== false) !== (existingDevice.components.handedOut !== false))
-      ) {
-        snap = await gasApi.updateDeviceStatus(session, {
-          deviceId: params.deviceId,
-          components,
-        });
-      }
-      setData(snap);
-      showToast('success', `${params.deviceId} 무선 IP 및 기기 정보가 저장되었습니다.`);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '저장 실패');
-      throw err;
+    );
+
+    const buildOptimisticDevice = (d: DeviceRecord): DeviceRecord => {
+      const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
+      const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
+      const clearClassFields =
+        params.studentId !== undefined &&
+        !cleanSid &&
+        (params.location === '보관' || params.status === '예비 보관');
+      return {
+        ...d,
+        ip: params.ip.trim(),
+        serial: params.serial !== undefined ? params.serial.trim() : d.serial,
+        modelId: params.modelId !== undefined ? params.modelId : d.modelId,
+        purchaseYear: params.purchaseYear !== undefined ? params.purchaseYear : d.purchaseYear,
+        deviceType:
+          params.deviceType !== undefined && params.deviceType.trim()
+            ? params.deviceType.trim()
+            : d.deviceType,
+        brand: params.brand !== undefined ? params.brand.trim() : d.brand,
+        manufacturer:
+          params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
+        modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
+        location: params.location !== undefined ? params.location : d.location,
+        status: params.status !== undefined ? params.status : d.status,
+        components:
+          shouldUpdateComponents && components ? { ...components } : d.components,
+        studentId: cleanSid,
+        grade: clearClassFields ? null : parsed?.grade ?? d.grade,
+        classNum: clearClassFields ? null : parsed?.classNum ?? d.classNum,
+        studentNo: clearClassFields ? null : parsed?.studentNo ?? d.studentNo,
+        studentName:
+          params.studentName !== undefined ? params.studentName.trim() : d.studentName,
+        email: params.email !== undefined ? params.email.trim() : d.email,
+        enrollmentStatus:
+          params.enrollmentStatus !== undefined
+            ? params.enrollmentStatus.trim()
+            : d.enrollmentStatus,
+        note: params.note !== undefined ? params.note : d.note,
+      };
+    };
+
+    // 1) 낙관적 업데이트: [변경 저장] 클릭 즉시 로컬 devices 목록에 반영
+    const optimisticTarget = existingDevice ? buildOptimisticDevice(existingDevice) : null;
+    setData((prev) => {
+      if (!prev) return prev;
+      const nextDevices = prev.devices.map((d) =>
+        d.deviceId === params.deviceId ? buildOptimisticDevice(d) : d
+      );
+      const next: AppDataSnapshot = { ...prev, devices: nextDevices };
+      gasApi.syncLocalSnapshotCache(next);
+      return next;
+    });
+    if (optimisticTarget) {
+      setDetailTarget((prevDetail) =>
+        prevDetail?.deviceId === params.deviceId ? optimisticTarget : prevDetail
+      );
     }
+
+    // 2) 서버(GAS) 저장은 백그라운드에서 실행 (모달은 호출 즉시 닫힘, 전체 재조회 없음)
+    void (async () => {
+      try {
+        let snap = await gasApi.updateDeviceNetwork(session, networkParams);
+        if (shouldUpdateComponents && components) {
+          snap = await gasApi.updateDeviceStatus(session, {
+            deviceId: params.deviceId,
+            components,
+          });
+        }
+        const serverVer = snap.dataVersion;
+        if (serverVer) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const synced: AppDataSnapshot = {
+              ...prev,
+              config: { ...prev.config, dataVersion: serverVer },
+              dataVersion: serverVer,
+            };
+            gasApi.syncLocalSnapshotCache(synced);
+            return synced;
+          });
+        }
+        showToast('success', '저장되었습니다');
+      } catch (err) {
+        // 서버 저장 실패 시 원래 데이터로 롤백
+        if (previousDevice) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const rolledBack: AppDataSnapshot = {
+              ...prev,
+              devices: prev.devices.map((d) =>
+                d.deviceId === params.deviceId ? previousDevice : d
+              ),
+            };
+            gasApi.syncLocalSnapshotCache(rolledBack);
+            return rolledBack;
+          });
+          setDetailTarget((prevDetail) =>
+            prevDetail?.deviceId === params.deviceId ? previousDevice : prevDetail
+          );
+        }
+        showToast('error', err instanceof Error ? err.message : '저장에 실패했습니다.');
+      }
+    })();
   };
 
   const handleSaveDeviceStatusCheck = async (params: {
@@ -705,19 +880,75 @@ export default function App() {
       showToast('error', '선택한 기기 상태는 최고관리자만 변경할 수 있습니다.');
       throw new Error('허용되지 않은 기기 상태입니다.');
     }
-    try {
-      const snap = await gasApi.updateDeviceStatus(session, {
-        deviceId: params.deviceId,
-        status: params.status,
-        components: params.components,
-        note: params.note,
-      });
-      setData(snap);
-      showToast('success', `${params.deviceId} 상태 · 구성품 · 비고가 저장되었습니다.`);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : '상태 저장 실패');
-      throw err;
+
+    const previousDevice: DeviceRecord = {
+      ...target,
+      components: { ...target.components },
+    };
+    const optimisticDevice: DeviceRecord = {
+      ...target,
+      status: params.status,
+      components: { ...params.components },
+      note: params.note,
+    };
+
+    // 1) 낙관적 업데이트: 즉시 로컬 반영
+    setData((prev) => {
+      if (!prev) return prev;
+      const next: AppDataSnapshot = {
+        ...prev,
+        devices: prev.devices.map((d) =>
+          d.deviceId === params.deviceId ? optimisticDevice : d
+        ),
+      };
+      gasApi.syncLocalSnapshotCache(next);
+      return next;
+    });
+    if (detailTarget?.deviceId === params.deviceId) {
+      setDetailTarget(optimisticDevice);
     }
+
+    // 2) 서버(GAS) 저장 백그라운드 실행 + 실패 시 롤백
+    void (async () => {
+      try {
+        const snap = await gasApi.updateDeviceStatus(session, {
+          deviceId: params.deviceId,
+          status: params.status,
+          components: params.components,
+          note: params.note,
+        });
+        const serverVer = snap.dataVersion;
+        if (serverVer) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const synced: AppDataSnapshot = {
+              ...prev,
+              config: { ...prev.config, dataVersion: serverVer },
+              dataVersion: serverVer,
+            };
+            gasApi.syncLocalSnapshotCache(synced);
+            return synced;
+          });
+        }
+        showToast('success', '저장되었습니다');
+      } catch (err) {
+        setData((prev) => {
+          if (!prev) return prev;
+          const rolledBack: AppDataSnapshot = {
+            ...prev,
+            devices: prev.devices.map((d) =>
+              d.deviceId === params.deviceId ? previousDevice : d
+            ),
+          };
+          gasApi.syncLocalSnapshotCache(rolledBack);
+          return rolledBack;
+        });
+        setDetailTarget((prevDetail) =>
+          prevDetail?.deviceId === params.deviceId ? previousDevice : prevDetail
+        );
+        showToast('error', err instanceof Error ? err.message : '상태 저장에 실패했습니다.');
+      }
+    })();
   };
 
   const handleToggleComponent = async (
