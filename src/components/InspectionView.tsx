@@ -78,7 +78,13 @@ interface InspectionViewProps {
   onOpenSwapModal: (device: DeviceRecord) => void;
 }
 
-const DEVICE_STATUSES: DeviceStatus[] = ['정상', '고장', '분실', '수리중'];
+const DEVICE_STATUSES: DeviceStatus[] = [
+  '정상',
+  '수리 대기',
+  '수리 중',
+  '고장/파손',
+  '분실',
+];
 const CHARGER_STATUSES: ChargerStatus[] = ['정상', '일부불량', '점검필요'];
 const HARDWARE_FAULT_SYMPTOMS: FrequentSymptom[] = [
   '액정 불량',
@@ -295,7 +301,7 @@ export function InspectionView({
         if (symptom === '펜 분실') nextComponents.pen = false;
         if (symptom === '키보드&케이스 파손') nextComponents.case = false;
         if (HARDWARE_FAULT_SYMPTOMS.includes(symptom) && nextStatus === '정상') {
-          nextStatus = '고장';
+          nextStatus = '고장/파손';
         }
       } else {
         if (symptom === '펜 분실') nextComponents.pen = true;
@@ -813,7 +819,7 @@ export function InspectionView({
                           active
                             ? st === '정상'
                               ? 'border-slate-900 bg-slate-900 text-white'
-                              : st === '고장' || st === '분실'
+                              : st === '고장/파손' || st === '분실'
                               ? 'border-red-600 bg-red-600 text-white'
                               : 'border-amber-600 bg-amber-600 text-white'
                             : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'

@@ -90,7 +90,7 @@ export function detectFleetIpAnomalies(
     const cleanIp = d.ip.trim();
 
     if (!cleanIp) {
-      if (d.location === '교실' && d.status !== '예비 보관') {
+      if (d.location === '교실') {
         anomalies.push({
           type: 'MISSING',
           label: 'IP 미설정',

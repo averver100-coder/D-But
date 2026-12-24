@@ -21,8 +21,8 @@ export interface AuthSession {
   token?: string;
 }
 
-export type DeviceLocation = '교실' | '보관' | '수리' | '특별실' | '기타';
-export type DeviceStatus = '정상' | '예비 보관' | '고장' | '분실' | '수리중' | '미배정';
+export type DeviceLocation = '교실' | '교원 배정' | '학생 예비' | '교원 예비';
+export type DeviceStatus = '정상' | '수리 대기' | '수리 중' | '고장/파손' | '분실' | '미배정';
 export type DeviceType = '갤럭시탭' | '웨일북' | '아이패드' | '크롬북' | string;
 export type EnrollmentStatus = '재학' | '전출' | '자퇴';
 

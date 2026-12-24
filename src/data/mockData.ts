@@ -468,7 +468,7 @@ export function createInitialMockState(): MockDatabaseState {
       studentName: '권유찬',
       enrollmentStatus: '재학',
       ip: '10.101.21.13',
-      status: '고장', // 고장/이슈 기기 1
+      status: '고장/파손', // 고장/이슈 기기 1
       components: { pen: true, case: true, charger: true, handedOut: true },
       note: '액정 불량 — 우측 상단 파손, 예비 기기 교체 권장',
     },
@@ -577,7 +577,7 @@ export function createInitialMockState(): MockDatabaseState {
       studentName: '임다은',
       enrollmentStatus: '재학',
       ip: '10.101.31.12',
-      status: '수리중', // 고장/이슈 기기 2
+      status: '수리 중', // 고장/이슈 기기 2
       components: { pen: true, case: true, charger: false, handedOut: true },
       note: '충전 불량 — USB-C 단자 접촉 불량 수리 중',
     },
@@ -678,7 +678,7 @@ export function createInitialMockState(): MockDatabaseState {
       brand: s9fe.brand,
       manufacturer: s9fe.manufacturer,
       modelName: s9fe.modelName,
-      location: '보관',
+      location: '학생 예비',
       grade: null,
       classNum: null,
       studentNo: null,
@@ -699,7 +699,7 @@ export function createInitialMockState(): MockDatabaseState {
       brand: wb2.brand,
       manufacturer: wb2.manufacturer,
       modelName: wb2.modelName,
-      location: '보관',
+      location: '학생 예비',
       grade: null,
       classNum: null,
       studentNo: null,
@@ -751,7 +751,7 @@ export function createInitialMockState(): MockDatabaseState {
       deviceId: 'DB-201-03',
       inspector: '한도윤',
       chargerStatus: '일부불량',
-      deviceStatus: '고장',
+      deviceStatus: '고장/파손',
       memo: '액정 불량 확인, 예비 기기 교체 대기',
     },
   ];

@@ -27,6 +27,11 @@ import {
   canEditDeviceStatusAndComponents,
   canSwapDevice,
 } from '../utils/permissions';
+import {
+  isFaultyOrRepairStatus,
+  isStudentSpareDevice,
+} from '../utils/deviceStatusLocation';
+import { DeviceFilterMode } from './DevicesView';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DashboardViewProps {
@@ -37,7 +42,7 @@ interface DashboardViewProps {
   anomalyMap: Map<string, IpAnomaly[]>;
   onGoInspectClass: (grade: number, classNum: number) => void;
   onGoIssues: () => void;
-  onGoDevicesWithFilter: (filter: 'all' | 'ip-warning' | 'faulty' | 'spare', query?: string) => void;
+  onGoDevicesWithFilter: (filter: DeviceFilterMode, query?: string) => void;
   onOpenSwapModal: (device: DeviceRecord) => void;
   onOpenIpEdit: (device: DeviceRecord) => void;
 }
@@ -87,9 +92,7 @@ export function DashboardView({
       .filter((d) => isDeviceInTargetScope(d, safeClassSettings, distributionMode))
       .map((d) => d.deviceId)
   );
-  const spareDevices = data.devices.filter(
-    (d) => d.location === '보관' || d.status === '예비 보관'
-  );
+  const spareDevices = data.devices.filter(isStudentSpareDevice);
   const inspectedIds = new Set(data.inspections.map((i) => i.deviceId));
   const inspectedClassroomCount = targetClassroomDevices.filter((d) =>
     inspectedIds.has(d.deviceId)
@@ -105,8 +108,8 @@ export function DashboardView({
   const ipWarningDevices = data.devices.filter(
     (d) => targetScopeDeviceIds.has(d.deviceId) && anomalyMap.has(d.deviceId)
   );
-  const faultyDevices = targetClassroomDevices.filter(
-    (d) => d.status === '고장' || d.status === '수리중' || d.status === '분실'
+  const faultyDevices = targetClassroomDevices.filter((d) =>
+    isFaultyOrRepairStatus(d.status)
   );
 
   return (
@@ -187,7 +190,7 @@ export function DashboardView({
                 />
               </div>
               <span className="mt-2 text-xs text-slate-500">
-                예비 보관 {spareDevices.length}대 대기
+                학생 예비 {spareDevices.length}대 대기
               </span>
             </div>
           </div>
@@ -512,17 +515,17 @@ export function DashboardView({
       </section>
 
       {/* Spare Devices Pool */}
-      <section aria-label="예비 보관 기기" className="space-y-3">
+      <section aria-label="학생 예비 기기" className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-slate-900">
-            예비 보관 기기{' '}
+            학생 예비 기기{' '}
             <span className="ml-1 font-mono text-sm font-normal text-slate-500 tabular-nums">
               {spareDevices.length}대
             </span>
           </h2>
           <button
             type="button"
-            onClick={() => onGoDevicesWithFilter('spare')}
+            onClick={() => onGoDevicesWithFilter('student-spare')}
             className="text-xs font-medium text-slate-600 hover:text-slate-900"
           >
             보관함 상세 보기 →
@@ -532,7 +535,7 @@ export function DashboardView({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {spareDevices.length === 0 ? (
             <div className="col-span-full rounded-xl border border-slate-200 bg-white px-5 py-5 text-sm text-slate-500">
-              현재 즉시 교체 가능한 예비 보관 기기가 없습니다.
+              현재 즉시 교체 가능한 학생 예비 기기가 없습니다.
             </div>
           ) : (
             spareDevices.map((spare) => (

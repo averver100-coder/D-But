@@ -15,6 +15,10 @@ import {
   STANDARD_CSV_HEADER_LINE,
 } from '../utils/csvDiff';
 import { isUnassignedDeviceId } from '../utils/gradeClassSort';
+import {
+  getDeviceLocationLabel,
+  normalizeDeviceLocation,
+} from '../utils/deviceStatusLocation';
 
 interface CsvUploadModalProps {
   open: boolean;
@@ -25,6 +29,14 @@ interface CsvUploadModalProps {
 }
 
 type PreviewFilter = 'ALL' | 'ADDED' | 'MODIFIED' | 'UNASSIGNED';
+
+function getLocationBadgeClass(location: string | undefined): string {
+  const norm = normalizeDeviceLocation(location);
+  if (norm === '교원 배정') return 'bg-violet-100 text-violet-800';
+  if (norm === '교원 예비') return 'bg-fuchsia-100 text-fuchsia-800';
+  if (norm === '학생 예비') return 'bg-amber-100 text-amber-800';
+  return 'bg-slate-100 text-slate-700';
+}
 
 export function CsvUploadModal({
   open,
@@ -133,9 +145,10 @@ export function CsvUploadModal({
                 안전한 CSV · 엑셀 일괄 업로드 (Diff 미리보기)
               </h2>
               <p className="text-xs text-slate-500">
-                <strong className="font-semibold text-slate-700">관리번호</strong> 기준으로 비교해 신규·변경 건만 안전하게 병합하며, 기기종류로{' '}
-                <strong className="font-semibold text-slate-700">모델ID·도입연도</strong>를 자동 매칭하고 관리번호가 빈 전입생은{' '}
-                <strong className="font-semibold text-slate-700">미배정</strong>으로 자동 등록합니다.
+                <strong className="font-semibold text-slate-700">관리번호</strong> 기준으로 비교해 신규·변경 건만 안전하게 병합하며,{' '}
+                <strong className="font-semibold text-slate-700">배치위치</strong>(교실·교원 배정·학생 예비·교원 예비)를 지원합니다.{' '}
+                교원 기기는 관리번호·시리얼번호·IP가 모두 필요하며, 관리번호가 빈 학생 행은{' '}
+                <strong className="font-semibold text-slate-700">미배정</strong>으로 자동 등록됩니다.
               </p>
             </div>
           </div>
@@ -183,7 +196,7 @@ export function CsvUploadModal({
               }}
               className="min-h-[40px] rounded-lg border border-blue-200 bg-blue-50 px-3.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
             >
-              테스트용 샘플 불러오기 (2025년형 매칭 + 전입생 미배정 포함)
+              테스트용 샘플 불러오기 (학생·교원·교원예비·전입생 포함)
             </button>
           </div>
 
@@ -220,7 +233,7 @@ export function CsvUploadModal({
                 setCsvText(e.target.value);
                 setLoadedFileLabel(null);
               }}
-              placeholder={`${STANDARD_CSV_HEADER_LINE}\n20101,김서준,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,스마트소프트웨어과\n20621,박전입,,,,○,Galaxy Tab S9 FE,전입생`}
+              placeholder={`${STANDARD_CSV_HEADER_LINE}\n20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,\n,홍길동,teacher@sen.go.kr,10.248.175.11,DB-T-001,SMG-2025-T001,,Galaxy Tab S9 FE,교원 배정,정보컴퓨터과,교원 지급`}
               className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
@@ -247,13 +260,18 @@ export function CsvUploadModal({
               )}
 
               {report.parseErrors.length > 0 && (
-                <div className="space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-                  {report.parseErrors.map((err, idx) => (
-                    <div key={`${err}-${idx}`} className="flex items-center gap-1.5 font-medium">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      {err}
-                    </div>
-                  ))}
+                <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                  <div className="flex items-center gap-1.5 font-bold text-red-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+                    경고 · 반영 제외된 행 ({report.parseErrors.length}건)
+                  </div>
+                  <div className="space-y-1 pl-5">
+                    {report.parseErrors.map((err, idx) => (
+                      <div key={`${err}-${idx}`} className="font-medium text-red-700">
+                        • {err}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -342,6 +360,7 @@ export function CsvUploadModal({
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                         <tr>
                           <th className="px-2.5 py-2 whitespace-nowrap">구분</th>
+                          <th className="px-2.5 py-2 whitespace-nowrap">배치위치</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">학번 (학년·반·번)</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">이름</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">IP</th>
@@ -351,6 +370,7 @@ export function CsvUploadModal({
                           <th className="px-2.5 py-2 whitespace-nowrap">도입연도</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">재학여부</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">기기종류</th>
+                          <th className="px-2.5 py-2 whitespace-nowrap">과·소속</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">상태</th>
                           <th className="px-2.5 py-2 whitespace-nowrap">비고</th>
                         </tr>
@@ -365,6 +385,7 @@ export function CsvUploadModal({
                             d.grade && d.classNum
                               ? `${d.grade}-${d.classNum}${d.studentNo ? `-${d.studentNo}` : ''}`
                               : '';
+                          const normalizedLoc = normalizeDeviceLocation(d.location);
 
                           return (
                             <tr
@@ -386,6 +407,15 @@ export function CsvUploadModal({
                                   }`}
                                 >
                                   {item.kind === 'ADDED' ? '신규' : '변경'}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-2 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold ${getLocationBadgeClass(
+                                    normalizedLoc
+                                  )}`}
+                                >
+                                  {getDeviceLocationLabel(normalizedLoc)}
                                 </span>
                               </td>
                               <td className="px-2.5 py-2 whitespace-nowrap tabular-nums">
@@ -441,6 +471,12 @@ export function CsvUploadModal({
                               <td className="px-2.5 py-2 font-medium text-slate-800 whitespace-nowrap">
                                 {d.deviceType || <span className="text-slate-400">-</span>}
                               </td>
+                              <td
+                                className="max-w-[140px] truncate px-2.5 py-2 text-slate-700"
+                                title={d.department || undefined}
+                              >
+                                {d.department || <span className="text-slate-400">-</span>}
+                              </td>
                               <td className="px-2.5 py-2 whitespace-nowrap">
                                 <span
                                   className={`inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold ${
@@ -484,9 +520,20 @@ export function CsvUploadModal({
                               ? `미배정 (${item.deviceId})`
                               : item.deviceId}
                           </span>
-                          {item.incoming?.studentId && (
+                          {item.incoming && (
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${getLocationBadgeClass(
+                                item.incoming.location
+                              )}`}
+                            >
+                              {getDeviceLocationLabel(normalizeDeviceLocation(item.incoming.location))}
+                            </span>
+                          )}
+                          {(item.incoming?.studentId || item.incoming?.studentName) && (
                             <span className="font-mono text-[11px] text-slate-500">
-                              {item.incoming.studentId} {item.incoming.studentName}
+                              {[item.incoming.studentId, item.incoming.studentName]
+                                .filter(Boolean)
+                                .join(' ')}
                             </span>
                           )}
                         </div>

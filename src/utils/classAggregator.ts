@@ -10,6 +10,7 @@ import {
   compareGradeClass,
   extractGradeClassNumbers,
 } from './gradeClassSort';
+import { isFaultyOrRepairStatus } from './deviceStatusLocation';
 import { resolveClassTargetStatus } from './ipValidation';
 
 export function buildClassSummaries(
@@ -87,9 +88,7 @@ export function buildClassSummaries(
       : [];
 
     const faultyDevices = isTargetClass
-      ? devices.filter(
-          (d) => d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관'
-        )
+      ? devices.filter((d) => isFaultyOrRepairStatus(d.status))
       : [];
 
     const uninspected =

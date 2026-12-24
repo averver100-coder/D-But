@@ -620,7 +620,12 @@ function handleChangeOwnPin_(payload) {
 }
 
 function handleCreateDevice_(payload, authUser) {
-  const isClassroom = String(payload.location || '교실') === '교실';
+  const normalizedLocation = normalizeDeviceLocationGas_(payload.location || '교실', {
+    rawStatus: payload.status,
+    hasStudentAssignment: Boolean(String(payload.studentId || '').trim() || (payload.grade && payload.classNum)),
+  });
+  const isClassroom = normalizedLocation === '교실';
+  const isTeacherAssigned = normalizedLocation === '교원 배정';
   const rawStudentId = isClassroom ? String(payload.studentId || '').trim() : '';
   const rawDeviceId = String(payload.deviceId || payload.assetId || '').trim();
   const deviceId = rawDeviceId || (isClassroom && rawStudentId ? 'UNASSIGNED-' + rawStudentId : '');
@@ -669,6 +674,10 @@ function handleCreateDevice_(payload, authUser) {
   const resolvedDeviceType = String(
     payload.deviceType || payload.deviceModel || payload.model || payload.modelName || ''
   ).trim();
+  const normalizedStatus = normalizeDeviceStatusGas_(
+    payload.status || (isUnassigned ? '미배정' : '정상'),
+    { rawLocation: payload.location, isUnassigned: isUnassigned }
+  );
 
   const newDevice = {
     deviceId: deviceId,
@@ -679,23 +688,26 @@ function handleCreateDevice_(payload, authUser) {
     brand: String(payload.brand || '').trim(),
     manufacturer: String(payload.manufacturer || '').trim(),
     modelName: String(payload.modelName || resolvedDeviceType).trim(),
-    location: String(payload.location || '교실').trim(),
+    location: normalizedLocation,
     grade: isClassroom ? payload.grade || '' : '',
     classNum: isClassroom ? payload.classNum || '' : '',
     studentNo: isClassroom ? payload.studentNo || '' : '',
     studentId: rawStudentId,
-    studentName: isClassroom ? String(payload.studentName || payload.name || '').trim() : '',
+    studentName:
+      isClassroom || isTeacherAssigned
+        ? String(payload.studentName || payload.name || '').trim()
+        : '',
     email: rawEmail,
     enrollmentStatus: isClassroom
       ? String(payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : '재학').trim()
       : '',
     ip: String(payload.ip || '').trim(),
-    status: String(payload.status || (isUnassigned ? '미배정' : '정상')).trim(),
+    status: normalizedStatus,
     components: payload.components || {
       pen: true,
       case: true,
       charger: true,
-      handedOut: isClassroom && !isUnassigned,
+      handedOut: (isClassroom || isTeacherAssigned) && !isUnassigned,
     },
     department: rawDepartment,
     note: String(payload.note !== undefined ? payload.note : payload.notes || payload.memo || '').trim(),
@@ -798,22 +810,40 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
         patch.modelName = String(payload.modelName || '').trim();
       }
       if (payload.location !== undefined) {
-        const rawLoc = String(payload.location || '').trim();
-        patch.location = rawLoc === '예비 보관' || rawLoc === '예비보관' ? '보관' : rawLoc;
+        patch.location = normalizeDeviceLocationGas_(payload.location, {
+          rawStatus: payload.status,
+          hasStudentAssignment: Boolean(String(payload.studentId || '').trim()),
+        });
+        if (patch.location !== '교실') {
+          patch.grade = '';
+          patch.classNum = '';
+          patch.studentNo = '';
+        }
       }
       if (payload.status !== undefined) {
-        patch.status = String(payload.status || '').trim();
+        patch.status = normalizeDeviceStatusGas_(payload.status, {
+          rawLocation: payload.location,
+        });
       }
       if (payload.studentId !== undefined) {
-        const cleanSid = String(payload.studentId || '').trim();
-        const parsedSid = parseStudentIdGas_(cleanSid);
+        const effectiveLoc =
+          patch.location !== undefined
+            ? patch.location
+            : idxMap.location !== undefined
+            ? normalizeDeviceLocationGas_(rows[r][idxMap.location])
+            : '교실';
+        const isTeacherLoc = effectiveLoc === '교원 배정' || effectiveLoc === '교원 예비';
+        const cleanSid = isTeacherLoc ? '' : String(payload.studentId || '').trim();
         patch.studentId = cleanSid;
         if (idxMap.studentId !== undefined) {
           sheet.getRange(r + 1, idxMap.studentId + 1).setNumberFormat('@');
         }
-        if (parsedSid.grade !== null) patch.grade = parsedSid.grade;
-        if (parsedSid.classNum !== null) patch.classNum = parsedSid.classNum;
-        if (parsedSid.studentNo !== null) patch.studentNo = parsedSid.studentNo;
+        if (effectiveLoc === '교실') {
+          const parsedSid = parseStudentIdGas_(cleanSid);
+          if (parsedSid.grade !== null) patch.grade = parsedSid.grade;
+          if (parsedSid.classNum !== null) patch.classNum = parsedSid.classNum;
+          if (parsedSid.studentNo !== null) patch.studentNo = parsedSid.studentNo;
+        }
       }
       if (payload.studentName !== undefined || payload.name !== undefined) {
         patch.studentName = String(
@@ -886,11 +916,19 @@ function handleUpdateDeviceStatus_(payload, authUser) {
 
       const currentStatus =
         idxMap.status !== undefined ? String(rows[r][idxMap.status] || '').trim() : '';
-      const allowedNonAdminStatuses = ['정상', '고장', '수리중', '분실'];
+      const allowedNonAdminStatuses = [
+        '정상',
+        '수리 대기',
+        '수리 중',
+        '고장/파손',
+        '분실',
+        '고장',
+        '수리중',
+      ];
       const patch = { updatedAt: now };
 
       if (payload.status !== undefined) {
-        const nextStatus = String(payload.status || '').trim();
+        const nextStatus = normalizeDeviceStatusGas_(payload.status);
         if (
           authUser.role !== 'ADMIN' &&
           !actorPerms.editDeviceInfo &&
@@ -902,7 +940,7 @@ function handleUpdateDeviceStatus_(payload, authUser) {
         patch.status = nextStatus;
       }
       if (payload.location !== undefined && (authUser.role === 'ADMIN' || actorPerms.editDeviceInfo)) {
-        patch.location = payload.location;
+        patch.location = normalizeDeviceLocationGas_(payload.location);
       }
       if (payload.components !== undefined) patch.components = JSON.stringify(payload.components);
       if (payload.note !== undefined) patch.note = payload.note;
@@ -946,8 +984,11 @@ function handleSwapDevice_(payload, authUser) {
   if (sourceRow < 0 || spareRow < 0) {
     throw new Error('교체 대상 또는 예비 기기를 찾을 수 없습니다.');
   }
-  if (idx.location !== undefined && String(rows[spareRow][idx.location] || '') !== '보관') {
-    throw new Error('선택한 기기는 예비 보관 상태가 아닙니다.');
+  if (idx.location !== undefined) {
+    const spareLoc = normalizeDeviceLocationGas_(rows[spareRow][idx.location]);
+    if (spareLoc !== '학생 예비') {
+      throw new Error('선택한 기기는 학생 예비 상태가 아닙니다.');
+    }
   }
 
   const now = new Date().toISOString();
@@ -984,13 +1025,13 @@ function handleSwapDevice_(payload, authUser) {
     now
   );
 
-  // 기존 고장 기기는 수리 위치로 자동 전환 및 배정·IP 회수
+  // 기존 고장 기기는 학생 예비(수리 중 상태)로 전환 및 배정·IP 회수
   const nextSourceRow = applyDevicePatchByHeaders_(
     headers,
     rows[sourceRow],
     {
-      location: '수리',
-      status: '수리중',
+      location: '학생 예비',
+      status: '수리 중',
       grade: '',
       classNum: '',
       studentNo: '',
@@ -1152,7 +1193,7 @@ function handleCreateIssue_(payload, authUser) {
     const updatedDevRow = applyDevicePatchByHeaders_(
       devHeaders,
       devRows[matchedRowIndex],
-      { status: '고장', updatedAt: now },
+      { status: '고장/파손', updatedAt: now },
       now
     );
     devSheet.getRange(matchedRowIndex + 1, 1, 1, devHeaders.length).setValues([updatedDevRow]);
@@ -1196,7 +1237,7 @@ function handleUpdateIssue_(payload, authUser) {
           for (let dr = 1; dr < devRows.length; dr++) {
             if (String(devRows[dr][devIdx.deviceId] || '').trim() === deviceId) {
               const targetStatus =
-                nextStatus === '수리중' ? '수리중' : nextStatus === '완료' ? '정상' : undefined;
+                nextStatus === '수리중' ? '수리 중' : nextStatus === '완료' ? '정상' : undefined;
               if (targetStatus) {
                 const updatedDevRow = applyDevicePatchByHeaders_(
                   devHeaders,
@@ -2999,6 +3040,58 @@ function toNullableIntGas_(val) {
  * - 과거 고정 순서 쓰기로 D열(deviceType)이 비고 E열(purchaseYear)에 기기명이 밀려 들어간 행도 자동 복구
  * - 구버전 19컬럼 appendRow로 3열 밀려 저장된 레거시 행도 자동 복구
  */
+function isLegacyRepairLocationGas_(rawLocation) {
+  const compact = String(rawLocation === null || rawLocation === undefined ? '' : rawLocation)
+    .trim()
+    .replace(/\s+/g, '');
+  return compact === '수리' || compact === '수리(수리대기)' || compact === '수리대기' || compact === '수리중';
+}
+
+function normalizeDeviceLocationGas_(rawLocation, options) {
+  const opts = options || {};
+  const trimmed = String(rawLocation === null || rawLocation === undefined ? '' : rawLocation).trim();
+  const compact = trimmed.replace(/\s+/g, '');
+  const statusCompact = String(opts.rawStatus === null || opts.rawStatus === undefined ? '' : opts.rawStatus)
+    .trim()
+    .replace(/\s+/g, '');
+
+  if (compact === '교실' || compact === '교실(학생배정)' || compact === '학생배정') return '교실';
+  if (compact === '교원배정' || compact === '교원' || compact === '교사배정' || compact === '교사') {
+    return '교원 배정';
+  }
+  if (compact === '교원예비' || compact === '교사예비') return '교원 예비';
+  if (compact === '학생예비' || compact === '예비보관' || compact === '보관' || compact === '예비') {
+    return '학생 예비';
+  }
+  if (isLegacyRepairLocationGas_(trimmed)) {
+    return opts.hasStudentAssignment ? '교실' : '학생 예비';
+  }
+  if (statusCompact === '예비보관') return '학생 예비';
+  return opts.fallback || '교실';
+}
+
+function normalizeDeviceStatusGas_(rawStatus, options) {
+  const opts = options || {};
+  const trimmed = String(rawStatus === null || rawStatus === undefined ? '' : rawStatus).trim();
+  const compact = trimmed.replace(/\s+/g, '');
+
+  if (compact === '수리대기') return '수리 대기';
+  if (compact === '수리중') return '수리 중';
+  if (compact === '고장/파손' || compact === '고장' || compact === '파손' || compact === '고장(파손)') {
+    return '고장/파손';
+  }
+  if (compact === '분실') return '분실';
+  if (compact === '미배정') return '미배정';
+  if (compact === '예비보관') return '정상';
+
+  if (compact === '정상' || !compact) {
+    if (isLegacyRepairLocationGas_(opts.rawLocation)) return '수리 대기';
+    if (!compact) return opts.isUnassigned ? '미배정' : opts.fallback || '정상';
+    return '정상';
+  }
+  return opts.isUnassigned ? '미배정' : opts.fallback || '정상';
+}
+
 function readDevicesAsObjects_() {
   const sheet = getSheet_('Devices');
   const values = sheet.getDataRange().getValues();
@@ -3007,8 +3100,29 @@ function readDevicesAsObjects_() {
   const headers = values[0];
   const idx = buildDeviceHeaderIndex_(headers);
   const candidates = buildDeviceHeaderCandidates_(headers);
-  const validLocations = ['교실', '보관', '수리', '특별실', '기타'];
-  const validStatuses = ['정상', '예비 보관', '고장', '분실', '수리중', '미배정'];
+  const validLocations = [
+    '교실',
+    '교원 배정',
+    '학생 예비',
+    '교원 예비',
+    '보관',
+    '예비 보관',
+    '예비보관',
+    '수리',
+    '특별실',
+    '기타',
+  ];
+  const validStatuses = [
+    '정상',
+    '수리 대기',
+    '수리 중',
+    '고장/파손',
+    '분실',
+    '미배정',
+    '예비 보관',
+    '고장',
+    '수리중',
+  ];
   const result = [];
 
   for (let i = 1; i < values.length; i++) {
@@ -3180,20 +3294,27 @@ function readDevicesAsObjects_() {
       }
     }
 
-    const normalizedRawLocation =
-      rawLocation === '예비 보관' || rawLocation === '예비보관' ? '보관' : rawLocation;
-    const resolvedLocation =
-      validLocations.indexOf(normalizedRawLocation) !== -1 ? normalizedRawLocation : '교실';
-    const resolvedStatus =
-      validStatuses.indexOf(rawStatus) !== -1
-        ? rawStatus
-        : isUnassignedId
-        ? '미배정'
-        : '정상';
-    const resolvedEnroll = rawEnroll || '';
+    const hadLegacyRepairLoc = isLegacyRepairLocationGas_(rawLocation);
+    const resolvedLocation = normalizeDeviceLocationGas_(
+      rawLocation,
+      rawStatus,
+      Boolean(studentId)
+    );
+    const resolvedStatus = normalizeDeviceStatusGas_(
+      rawStatus,
+      isUnassignedId,
+      hadLegacyRepairLoc
+    );
+    const isTeacherLoc =
+      resolvedLocation === '교원 배정' || resolvedLocation === '교원 예비';
+    const finalGrade = isTeacherLoc ? null : grade;
+    const finalClassNum = isTeacherLoc ? null : classNum;
+    const finalStudentNo = isTeacherLoc ? null : studentNo;
+    const finalStudentId = isTeacherLoc ? '' : studentId;
+    const resolvedEnroll = isTeacherLoc ? '' : rawEnroll || '';
 
     result.push({
-      studentId: studentId,
+      studentId: finalStudentId,
       studentName: studentName,
       name: studentName,
       email: String(getCell('email')).trim(),
@@ -3217,9 +3338,9 @@ function readDevicesAsObjects_() {
       brand: String(getCell('brand')).trim(),
       manufacturer: String(getCell('manufacturer')).trim(),
       location: resolvedLocation,
-      grade: grade,
-      classNum: classNum,
-      studentNo: studentNo,
+      grade: finalGrade,
+      classNum: finalClassNum,
+      studentNo: finalStudentNo,
       status: resolvedStatus,
       components: parsedComponents,
       updatedAt: String(getCell('updatedAt')).trim(),

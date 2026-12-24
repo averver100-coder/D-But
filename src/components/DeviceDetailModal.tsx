@@ -6,6 +6,7 @@ import {
   canEditDeviceMasterFields,
   canEditDeviceStatusAndComponents,
 } from '../utils/permissions';
+import { getDeviceLocationLabel } from '../utils/deviceStatusLocation';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DeviceDetailModalProps {
@@ -184,7 +185,7 @@ export function DeviceDetailModal({
           <div>
             <dt className="text-slate-500">기기 상태 / 위치</dt>
             <dd className="mt-0.5 font-semibold text-slate-900">
-              {device.status} · {device.location}
+              {device.status} · {getDeviceLocationLabel(device.location)}
             </dd>
           </div>
           <div>

@@ -14,8 +14,11 @@ import {
   parseStudentId,
 } from './gradeClassSort';
 
-const VALID_LOCATIONS: DeviceLocation[] = ['교실', '보관', '수리'];
-const VALID_STATUSES: DeviceStatus[] = ['정상', '고장', '분실', '수리중', '미배정'];
+import {
+  getDeviceLocationLabel,
+  normalizeDeviceLocation,
+  normalizeDeviceStatus,
+} from './deviceStatusLocation';
 
 export const STANDARD_CSV_HEADERS = [
   '학번',
@@ -26,6 +29,7 @@ export const STANDARD_CSV_HEADERS = [
   '시리얼번호',
   '재학여부',
   '기기종류',
+  '배치위치',
   '과',
   '비고',
 ] as const;
@@ -55,7 +59,7 @@ const HEADER_ALIASES = {
   grade: ['학년', 'grade'],
   classNum: ['반', 'classnum', 'class'],
   studentNo: ['번호', 'studentno'],
-  studentName: ['이름', '학생명', '성명', 'studentname', 'name'],
+  studentName: ['이름', '학생명', '교사명', '교원명', '성명', 'studentname', 'name'],
   email: ['이메일', '이메일주소', '학생이메일', '메일', 'email', 'studentemail'],
   enrollmentStatus: ['재학여부', '학적상태', '학적', 'enrollmentstatus', 'isenrolled'],
   ip: ['ip', '무선ip', 'ip주소', '무선ip주소'],
@@ -81,9 +85,22 @@ const HEADER_ALIASES = {
   brand: ['브랜드', 'brand'],
   manufacturer: ['제조사', 'manufacturer'],
   modelName: ['모델명', 'modelname'],
-  location: ['위치', '배치위치', 'location'],
+  location: ['배치위치', '배치 위치', '위치', 'location', 'devicelocation'],
   status: ['상태', '기기상태', 'status'],
-  department: ['과', '학과', '전공', '계열', 'department', 'dept', 'major'],
+  department: [
+    '과',
+    '학과',
+    '소속부서/교과',
+    '소속부서',
+    '부서',
+    '교과',
+    '소속',
+    '전공',
+    '계열',
+    'department',
+    'dept',
+    'major',
+  ],
   note: ['비고', '메모', 'note', 'notes', 'memo'],
 } as const;
 
@@ -98,11 +115,11 @@ const HEADER_DISPLAY_ORDER: { field: HeaderField; label: string }[] = [
   { field: 'serial', label: '시리얼번호' },
   { field: 'enrollmentStatus', label: '재학여부' },
   { field: 'deviceType', label: '기기종류' },
+  { field: 'location', label: '배치위치' },
   { field: 'department', label: '과' },
   { field: 'note', label: '비고' },
   { field: 'modelId', label: '모델ID' },
   { field: 'purchaseYear', label: '도입연도' },
-  { field: 'location', label: '위치' },
   { field: 'status', label: '상태' },
 ];
 
@@ -380,7 +397,7 @@ const COMPARE_FIELDS: { key: keyof DeviceRecord; label: string }[] = [
   { key: 'brand', label: '브랜드' },
   { key: 'manufacturer', label: '제조사' },
   { key: 'modelName', label: '모델명' },
-  { key: 'location', label: '위치' },
+  { key: 'location', label: '배치위치' },
   { key: 'grade', label: '학년' },
   { key: 'classNum', label: '반' },
   { key: 'studentNo', label: '번호' },
@@ -479,6 +496,8 @@ export function buildCsvDiff(
     const rawModelName = hasCol('modelName') ? getVal('modelName') : '';
     const rawDepartment = hasCol('department') ? getVal('department') : '';
     const rawNote = hasCol('note') ? getVal('note') : '';
+    const rawLoc = hasCol('location') ? getVal('location') : '';
+    const rawStatus = hasCol('status') ? getVal('status') : '';
 
     // 완전히 비어 있는 행은 무시
     if (
@@ -488,6 +507,7 @@ export function buildCsvDiff(
       !rawIp &&
       !rawSerial &&
       !rawDeviceType &&
+      !rawLoc &&
       !rawDepartment &&
       !rawNote
     ) {
@@ -525,7 +545,56 @@ export function buildCsvDiff(
     const resolvedStudentIdForKey =
       parsedSid?.studentId || rawStudentId || preliminaryAutoSid;
 
-    const isUnassignedRow = !rawDeviceId;
+    // 기존 기기 조회 (관리번호 기준) 및 배치위치 선 판별
+    const existingByDeviceId = rawDeviceId ? existingMap.get(rawDeviceId) : undefined;
+    const existingNormalizedLocation: DeviceLocation | undefined = existingByDeviceId?.location
+      ? normalizeDeviceLocation(existingByDeviceId.location)
+      : undefined;
+
+    const location: DeviceLocation = rawLoc
+      ? normalizeDeviceLocation(rawLoc, {
+          rawStatus,
+          hasStudentAssignment: Boolean(
+            resolvedStudentIdForKey || (preliminaryGrade && preliminaryClassNum)
+          ),
+          fallback: existingNormalizedLocation || '교실',
+        })
+      : existingNormalizedLocation || '교실';
+
+    const isTeacherAssigned = location === '교원 배정';
+    const isTeacherSpare = location === '교원 예비';
+    const isTeacherLocation = isTeacherAssigned || isTeacherSpare;
+    const isStudentSpare = location === '학생 예비';
+
+    // 교원 배정 / 교원 예비 행은 관리번호·시리얼번호·IP 3개 모두 필수 (누락 시 경고 후 반영 제외)
+    if (isTeacherLocation) {
+      const candidateIp = hasCol('ip') ? rawIp : existingByDeviceId?.ip || '';
+      const candidateSerial = hasCol('serial') ? rawSerial : existingByDeviceId?.serial || '';
+      const missingFields: string[] = [];
+      if (!rawDeviceId) missingFields.push('관리번호');
+      if (!candidateSerial) missingFields.push('시리얼번호');
+      if (!candidateIp) missingFields.push('IP');
+
+      if (missingFields.length > 0) {
+        const rowHint = rawDeviceId || rawStudentName || '미식별';
+        parseErrors.push(
+          `${rowIdx + 1}행 [${location} · ${rowHint}]: 필수값 누락(${missingFields.join(
+            ', '
+          )})으로 반영 대상에서 제외되었습니다.`
+        );
+        continue;
+      }
+    }
+
+    // 학생 예비 행에 관리번호가 비어 있으면 전입생 미배정으로 오등록하지 않고 반영 제외
+    if (isStudentSpare && !rawDeviceId) {
+      parseErrors.push(
+        `${rowIdx + 1}행 [학생 예비]: 관리번호가 비어 있어 반영 대상에서 제외되었습니다.`
+      );
+      continue;
+    }
+
+    const isUnassignedRow = !isTeacherLocation && !isStudentSpare && !rawDeviceId;
     let deviceId = rawDeviceId;
 
     if (isUnassignedRow) {
@@ -566,21 +635,48 @@ export function buildCsvDiff(
     }
 
     const prev = existingMap.get(deviceId);
-    const rawLoc = (hasCol('location') ? getVal('location') : '') as DeviceLocation;
-    const rawStatus = (hasCol('status') ? getVal('status') : '') as DeviceStatus;
 
-    const grade = preliminaryGrade ?? prev?.grade ?? null;
-    const classNum = preliminaryClassNum ?? prev?.classNum ?? null;
-    const studentNo = preliminaryStudentNo ?? prev?.studentNo ?? null;
+    // 교원 배정 / 교원 예비 기기는 학생 전용 필드(학번·학년·반·번호·재학여부)를 항상 비움
+    const grade = isTeacherLocation
+      ? null
+      : isStudentSpare
+      ? preliminaryGrade
+      : preliminaryGrade ?? prev?.grade ?? null;
+    const classNum = isTeacherLocation
+      ? null
+      : isStudentSpare
+      ? preliminaryClassNum
+      : preliminaryClassNum ?? prev?.classNum ?? null;
+    const studentNo = isTeacherLocation
+      ? null
+      : isStudentSpare
+      ? preliminaryStudentNo
+      : preliminaryStudentNo ?? prev?.studentNo ?? null;
 
     const autoStudentId =
       grade && classNum && studentNo
         ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
         : '';
 
-    const studentId = hasCol('studentId')
+    const studentId = isTeacherLocation
+      ? ''
+      : isStudentSpare
+      ? parsedSid?.studentId || rawStudentId || autoStudentId || ''
+      : hasCol('studentId')
       ? parsedSid?.studentId || rawStudentId || autoStudentId || prev?.studentId || ''
       : prev?.studentId || autoStudentId;
+
+    const studentName = isTeacherSpare
+      ? hasCol('studentName')
+        ? rawStudentName
+        : ''
+      : isStudentSpare
+      ? hasCol('studentName')
+        ? rawStudentName
+        : ''
+      : hasCol('studentName')
+      ? rawStudentName
+      : prev?.studentName || '';
 
     const rawResolvedType = hasCol('deviceType')
       ? rawDeviceType
@@ -633,20 +729,23 @@ export function buildCsvDiff(
     const ip = hasCol('ip') ? rawIp : isUnassignedRow ? '' : prev?.ip || '';
     const serial = hasCol('serial') ? rawSerial : isUnassignedRow ? '' : prev?.serial || '';
 
-    // 재학여부: 엑셀 원문(○/X/재학 등) 그대로 보존, 전입생 행에서 비어 있으면 '재학' 기본 적용
-    const enrollmentStatus = hasCol('enrollmentStatus')
+    // 재학여부: 교원/교원예비는 빈 값, 학생예비는 입력값 그대로, 학생/전입생은 기존 규칙 유지
+    const enrollmentStatus = isTeacherLocation
+      ? ''
+      : isStudentSpare
+      ? hasCol('enrollmentStatus')
+        ? rawEnroll
+        : ''
+      : hasCol('enrollmentStatus')
       ? rawEnroll || (isUnassignedRow ? '재학' : '')
       : prev?.enrollmentStatus || (isUnassignedRow ? '재학' : '');
 
-    // 전입생(관리번호 없음): location='교실', status='미배정' 기본 지정
-    const location: DeviceLocation = VALID_LOCATIONS.includes(rawLoc)
-      ? rawLoc
-      : isUnassignedRow
-      ? '교실'
-      : prev?.location || '교실';
-
-    const status: DeviceStatus = VALID_STATUSES.includes(rawStatus)
-      ? rawStatus
+    const status: DeviceStatus = rawStatus
+      ? normalizeDeviceStatus(rawStatus, {
+          rawLocation: rawLoc,
+          isUnassigned: isUnassignedRow,
+          fallback: isUnassignedRow ? '미배정' : prev?.status || '정상',
+        })
       : isUnassignedRow
       ? '미배정'
       : prev?.status || '정상';
@@ -667,7 +766,7 @@ export function buildCsvDiff(
       classNum,
       studentNo,
       studentId,
-      studentName: hasCol('studentName') ? rawStudentName : prev?.studentName || '',
+      studentName,
       email: hasCol('email') ? rawEmail : prev?.email || '',
       enrollmentStatus,
       ip,
@@ -704,6 +803,18 @@ export function buildCsvDiff(
     } else {
       const changedFields: { field: string; before: string; after: string }[] = [];
       for (const { key, label } of COMPARE_FIELDS) {
+        if (key === 'location') {
+          const beforeNorm = normalizeDeviceLocation(existing.location);
+          const afterNorm = normalizeDeviceLocation(incoming.location);
+          if (beforeNorm !== afterNorm) {
+            changedFields.push({
+              field: label,
+              before: getDeviceLocationLabel(beforeNorm),
+              after: getDeviceLocationLabel(afterNorm),
+            });
+          }
+          continue;
+        }
         const beforeStr = existing[key] == null ? '' : String(existing[key]);
         const afterStr = incoming[key] == null ? '' : String(incoming[key]);
         if (beforeStr !== afterStr) {
@@ -742,9 +853,11 @@ export function buildCsvDiff(
 }
 
 export const SAMPLE_CSV_TEMPLATE = `${STANDARD_CSV_HEADER_LINE}
-20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,스마트소프트웨어과
-20102,이민서,20102@senedu.kr,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,스마트소프트웨어과
-20621,박전입,,,,,○,Galaxy Tab S9 FE,전입생 (기기 미배정)`;
+20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
+20102,이민서,20102@senedu.kr,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
+,홍길동,teacher@sen.go.kr,10.248.175.11,DB-T-001,SMG-2025-T001,,Galaxy Tab S9 FE,교원 배정,정보컴퓨터과,교원 지급
+,,,10.248.175.99,DB-T-SP01,SMG-2025-TSP01,,Galaxy Tab S9 FE,교원 예비,교무실,교원 예비 보관
+20621,박전입,,,,,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,전입생 (기기 미배정)`;
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = value == null ? '' : String(value);
@@ -787,6 +900,7 @@ export function buildDevicesCsvContent(
       d.serial || '',
       d.enrollmentStatus || '',
       safeType,
+      getDeviceLocationLabel(normalizeDeviceLocation(d.location)),
       d.department || '',
       d.note || '',
     ]

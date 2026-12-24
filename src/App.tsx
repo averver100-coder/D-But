@@ -40,6 +40,10 @@ import { buildClassSummaries } from './utils/classAggregator';
 import { resolveStudentEmailDomain } from './utils/emailDomain';
 import { isUnassignedDeviceId, parseStudentId } from './utils/gradeClassSort';
 import {
+  isStudentSpareDevice,
+  isTeacherCategoryDevice,
+} from './utils/deviceStatusLocation';
+import {
   canCreateOrDeleteDevice,
   canEditDeviceMasterFields,
   canEditDeviceStatusAndComponents,
@@ -68,6 +72,7 @@ import { DeviceSwapModal } from './components/DeviceSwapModal';
 import { DeviceDetailModal } from './components/DeviceDetailModal';
 import { StudentRosterModal } from './components/StudentRosterModal';
 import { CsvUploadModal } from './components/CsvUploadModal';
+import { PromotionModal } from './components/PromotionModal';
 import { AdminPanelView } from './components/AdminPanelView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScrollToTopButton } from './components/ScrollToTopButton';
@@ -166,6 +171,7 @@ export default function App() {
   const [createDeviceOpen, setCreateDeviceOpen] = useState(false);
   const [swapTarget, setSwapTarget] = useState<DeviceRecord | null>(null);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [promotionModalOpen, setPromotionModalOpen] = useState(false);
   const [studentRosterOpen, setStudentRosterOpen] = useState(false);
 
   const [inspectClassKey, setInspectClassKey] = useState<string | null>(null);
@@ -434,10 +440,7 @@ export default function App() {
   );
 
   const spareDevices = useMemo(
-    () =>
-      data
-        ? data.devices.filter((d) => d.location === '보관' || d.status === '예비 보관')
-        : [],
+    () => (data ? data.devices.filter((d) => isStudentSpareDevice(d)) : []),
     [data]
   );
 
@@ -464,8 +467,20 @@ export default function App() {
 
   const scopedStudents = useMemo(() => {
     if (!data || !session) return [];
-    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return data.students;
-    return data.students.filter((s) =>
+    const teacherDeviceStudentIds = new Set(
+      (data.devices ?? [])
+        .filter((d) => isTeacherCategoryDevice(d) && String(d.studentId ?? '').trim())
+        .map((d) => String(d.studentId ?? '').trim())
+    );
+    const pureStudents = (data.students ?? []).filter((s) => {
+      const g = Number(s.grade);
+      if (g !== 1 && g !== 2 && g !== 3) return false;
+      const sid = String(s.studentId ?? '').trim();
+      if (sid && teacherDeviceStudentIds.has(sid)) return false;
+      return true;
+    });
+    if (session.role === 'ADMIN' || effectivePermissions.viewAllClasses) return pureStudents;
+    return pureStudents.filter((s) =>
       isClassInUserScope(session, s.grade, s.classNum, rolePermissions)
     );
   }, [data, session, effectivePermissions.viewAllClasses, rolePermissions]);
@@ -550,6 +565,14 @@ export default function App() {
       return;
     }
     setCsvModalOpen(true);
+  }, [session, showToast]);
+
+  const handleOpenPromotionModalGuarded = useCallback(() => {
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', '신학년도 진급 반영은 최고관리자만 가능합니다.');
+      return;
+    }
+    setPromotionModalOpen(true);
   }, [session, showToast]);
 
   // Copy device IP (+ email if present) + common Wi-Fi ID/PW
@@ -648,7 +671,10 @@ export default function App() {
       classNum: params.location === '교실' ? params.classNum ?? null : null,
       studentNo: params.location === '교실' ? params.studentNo ?? null : null,
       studentId: params.location === '교실' ? cleanSid : '',
-      studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+      studentName:
+        params.location === '교실' || params.location === '교원 배정'
+          ? (params.studentName || '').trim()
+          : '',
       email: (params.email || '').trim(),
       enrollmentStatus: params.location === '교실' ? params.enrollmentStatus || '재학' : '',
       ip: params.ip.trim(),
@@ -659,7 +685,9 @@ export default function App() {
             pen: true,
             case: true,
             charger: true,
-            handedOut: params.location === '교실' && !isUnassigned,
+            handedOut:
+              (params.location === '교실' || params.location === '교원 배정') &&
+              !isUnassigned,
           },
       department: (params.department || '').trim(),
       note: (params.note || '').trim(),
@@ -760,12 +788,16 @@ export default function App() {
     );
 
     const buildOptimisticDevice = (d: DeviceRecord): DeviceRecord => {
-      const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
-      const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
-      const clearClassFields =
-        params.studentId !== undefined &&
-        !cleanSid &&
-        (params.location === '보관' || params.status === '예비 보관');
+      const nextLoc = params.location !== undefined ? params.location : d.location;
+      const isTeacherLoc = nextLoc === '교원 배정' || nextLoc === '교원 예비';
+      const clearClassFields = nextLoc !== '교실';
+      const cleanSid = isTeacherLoc
+        ? ''
+        : params.studentId !== undefined
+        ? params.studentId.trim()
+        : d.studentId;
+      const parsed =
+        !clearClassFields && params.studentId !== undefined ? parseStudentId(cleanSid) : null;
       return {
         ...d,
         ip: params.ip.trim(),
@@ -780,7 +812,7 @@ export default function App() {
         manufacturer:
           params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
         modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
-        location: params.location !== undefined ? params.location : d.location,
+        location: nextLoc,
         status: params.status !== undefined ? params.status : d.status,
         components:
           shouldUpdateComponents && components ? { ...components } : d.components,
@@ -1335,6 +1367,32 @@ export default function App() {
     }
   };
 
+  const handleApplyPromotion = async (params: {
+    modified: DeviceRecord[];
+    updateEmail: boolean;
+  }) => {
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', '신학년도 진급 반영은 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
+    try {
+      const snap = await gasApi.applyCsvDiff(session, {
+        added: [],
+        modified: params.modified,
+      });
+      setData(snap);
+      showToast(
+        'success',
+        `신학년도 진급 반영 완료: ${params.modified.length}대 학번·학년·반·번호 갱신${
+          params.updateEmail ? ' (이메일 포함)' : ''
+        }`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : '신학년도 진급 반영 실패');
+      throw err;
+    }
+  };
+
   const handleRollover = async () => {
     if (!session || !requireAdminOrReject('학년도 전환')) return;
     try {
@@ -1816,6 +1874,7 @@ export default function App() {
                     onOpenIpEdit={handleOpenDeviceEditor}
                     onOpenSwapModal={handleOpenSwapModalGuarded}
                     onOpenCsvModal={handleOpenCsvModalGuarded}
+                    onOpenPromotionModal={handleOpenPromotionModalGuarded}
                     onNotify={showToast}
                   />
                 )}
@@ -1931,11 +1990,27 @@ export default function App() {
         />
       )}
 
+      {session && canUploadCsv(session.role) && (
+        <PromotionModal
+          open={promotionModalOpen}
+          existingDevices={data?.devices ?? []}
+          emailDomain={studentEmailDomain}
+          onClose={() => setPromotionModalOpen(false)}
+          onApplyPromotion={handleApplyPromotion}
+        />
+      )}
+
       {session && (
         <div className="charger-no-print">
           <ScrollToTopButton
             threshold={250}
             contextKey={`${safeActiveTab}-${studentRosterOpen ? 'roster' : 'main'}`}
+            hidden={
+              Boolean(ipEditTarget) ||
+              (canCreateOrDeleteDevice(session.role) && createDeviceOpen) ||
+              promotionModalOpen ||
+              csvModalOpen
+            }
           />
         </div>
       )}

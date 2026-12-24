@@ -2,6 +2,13 @@ import { createInitialMockState, MockDatabaseState } from '../data/mockData';
 import { compareGradeClass, isUnassignedDeviceId, parseStudentId } from '../utils/gradeClassSort';
 import { normalizeComponents } from '../utils/deviceComponents';
 import {
+  isStudentSpareDevice,
+  normalizeDeviceLocation,
+  normalizeDeviceStatus,
+  VALID_DEVICE_LOCATIONS,
+  VALID_DEVICE_STATUSES,
+} from '../utils/deviceStatusLocation';
+import {
   AppDataSnapshot,
   AuthSession,
   BackupRecord,
@@ -379,9 +386,15 @@ function normalizeUserRecord(u: UserRecord): UserRecord {
 }
 
 function toNullableInt(val: unknown): number | null {
-  if (val === null || val === undefined || String(val).trim() === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  if (val === null || val === undefined) return null;
+  const trimmed = String(val).trim();
+  if (!trimmed) return null;
+  const direct = Number(trimmed);
+  if (Number.isFinite(direct) && direct > 0) return Math.floor(direct);
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+  const parsed = Number(digits);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
 }
 
 function normalizeEnrollmentValue(raw: unknown): string {
@@ -463,11 +476,21 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   let rawLocation = String(pick('location', '위치', '배치위치')).trim();
   let rawStatus = String(pick('status', '상태', '기기상태')).trim();
 
-  const validLocations: DeviceLocation[] = ['교실', '보관', '수리', '특별실', '기타'];
-  const validStatuses: DeviceStatus[] = ['정상', '예비 보관', '고장', '분실', '수리중', '미배정'];
-  if (rawLocation === '예비 보관' || rawLocation === '예비보관') {
-    rawLocation = '보관';
-  }
+  const legacyValidLocations = new Set<string>([
+    ...VALID_DEVICE_LOCATIONS,
+    '보관',
+    '예비 보관',
+    '예비보관',
+    '수리',
+    '특별실',
+    '기타',
+  ]);
+  const legacyValidStatuses = new Set<string>([
+    ...VALID_DEVICE_STATUSES,
+    '예비 보관',
+    '고장',
+    '수리중',
+  ]);
 
   const isYearText = (v: string): boolean => /^(19|20)\d{2}$/.test(v.trim());
   const rawPurchaseYearText = String(pick('purchaseYear', '도입연도', '도입년도')).trim();
@@ -495,7 +518,7 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
 
     rawSid = rawIp;
     rawIp = isValidIpv4(rawNote) ? rawNote : '';
-    if (rawStatus && !validStatuses.includes(rawStatus as DeviceStatus)) {
+    if (rawStatus && !legacyValidStatuses.has(rawStatus)) {
       rawStudentName = rawStatus;
     } else if (/^\d{1,2}$/.test(rawStudentName)) {
       rawStudentName = '';
@@ -515,7 +538,7 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
     } else if (!rawDeviceType) {
       if (rawPurchaseYearText && !isYearText(rawPurchaseYearText) && Number.isNaN(Number(rawPurchaseYearText))) {
         rawDeviceType = rawPurchaseYearText;
-      } else if (rawLocation && !validLocations.includes(rawLocation as DeviceLocation)) {
+      } else if (rawLocation && !legacyValidLocations.has(rawLocation)) {
         rawDeviceType = rawLocation;
       }
     }
@@ -531,9 +554,7 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
       rawEnroll = '';
     }
 
-    rawLocation = validLocations.includes(shiftedLocCol as DeviceLocation)
-      ? shiftedLocCol
-      : '교실';
+    rawLocation = legacyValidLocations.has(shiftedLocCol) ? shiftedLocCol : '교실';
     rawStatus = isUnassignedDeviceId(rawDeviceId) ? '미배정' : '정상';
     rawNote = '';
   }
@@ -564,30 +585,52 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   }
 
   const parsedSid = parseStudentId(rawSid);
-  const grade = isLegacyShifted
-    ? parsedSid.grade
-    : toNullableInt(pick('grade', '학년')) ?? parsedSid.grade;
-  const classNum = isLegacyShifted
+  const sidFirstDigitGrade = (() => {
+    const digits = rawSid.replace(/\D/g, '');
+    if (!digits) return null;
+    const first = Number(digits[0]);
+    return first === 1 || first === 2 || first === 3 ? first : null;
+  })();
+  const parsedRawGrade = toNullableInt(pick('grade', '학년'));
+  const validRawGrade =
+    parsedRawGrade === 1 || parsedRawGrade === 2 || parsedRawGrade === 3
+      ? parsedRawGrade
+      : null;
+  const rawGrade = isLegacyShifted
+    ? parsedSid.grade ?? sidFirstDigitGrade
+    : validRawGrade ?? parsedSid.grade ?? sidFirstDigitGrade;
+  const rawClassNum = isLegacyShifted
     ? parsedSid.classNum
     : toNullableInt(pick('classNum', '반')) ?? parsedSid.classNum;
-  const studentNo = isLegacyShifted
+  const rawStudentNo = isLegacyShifted
     ? parsedSid.studentNo
     : toNullableInt(pick('studentNo', '번호')) ?? parsedSid.studentNo;
-  const studentId =
-    parsedSid.studentId ||
-    (grade && classNum && studentNo
-      ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
-      : '');
+  const hasStudentAssignment = Boolean(
+    parsedSid.studentId || (rawGrade != null && rawClassNum != null)
+  );
 
-  const location: DeviceLocation = validLocations.includes(rawLocation as DeviceLocation)
-    ? (rawLocation as DeviceLocation)
-    : '교실';
+  const location: DeviceLocation = normalizeDeviceLocation(rawLocation, {
+    rawStatus,
+    hasStudentAssignment,
+    fallback: '교실',
+  });
 
-  const status: DeviceStatus = validStatuses.includes(rawStatus as DeviceStatus)
-    ? (rawStatus as DeviceStatus)
-    : isUnassignedDeviceId(rawDeviceId)
-    ? '미배정'
-    : '정상';
+  const status: DeviceStatus = normalizeDeviceStatus(rawStatus, {
+    rawLocation,
+    isUnassigned: isUnassignedDeviceId(rawDeviceId),
+    fallback: isUnassignedDeviceId(rawDeviceId) ? '미배정' : '정상',
+  });
+
+  const isTeacherLocation = location === '교원 배정' || location === '교원 예비';
+  const grade = isTeacherLocation ? null : rawGrade;
+  const classNum = isTeacherLocation ? null : rawClassNum;
+  const studentNo = isTeacherLocation ? null : rawStudentNo;
+  const studentId = isTeacherLocation
+    ? ''
+    : parsedSid.studentId ||
+      (grade && classNum && studentNo
+        ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
+        : '');
 
   let components: DeviceComponents = {
     pen: true,
@@ -891,9 +934,23 @@ function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
       })
     : [];
 
+  const students = Array.isArray(raw.students)
+    ? raw.students.map((s) => ({
+        ...s,
+        studentId: String(s.studentId ?? '').trim(),
+        grade: Number(s.grade) || 0,
+        classNum: Number(s.classNum) || 0,
+        studentNo: Number(s.studentNo) || 0,
+        name: String(s.name ?? '').trim(),
+        status: (String(s.status ?? '재학').trim() || '재학') as AppDataSnapshot['students'][number]['status'],
+        statusUpdatedAt: String(s.statusUpdatedAt ?? '').trim(),
+        note: String(s.note ?? '').trim(),
+      }))
+    : [];
+
   return {
     users,
-    students: Array.isArray(raw.students) ? raw.students : [],
+    students,
     deviceModels,
     chargers,
     classSettings,
@@ -1598,7 +1655,10 @@ export const gasApi = {
         classNum: params.location === '교실' ? params.classNum ?? null : null,
         studentNo: params.location === '교실' ? params.studentNo ?? null : null,
         studentId: params.location === '교실' ? cleanSid : '',
-        studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+        studentName:
+          params.location === '교실' || params.location === '교원 배정'
+            ? (params.studentName || '').trim()
+            : '',
         email: (params.email || '').trim(),
         enrollmentStatus:
           params.location === '교실' ? params.enrollmentStatus || '재학' : '',
@@ -1610,7 +1670,9 @@ export const gasApi = {
               pen: true,
               case: true,
               charger: true,
-              handedOut: params.location === '교실' && !isUnassigned,
+              handedOut:
+                (params.location === '교실' || params.location === '교원 배정') &&
+                !isUnassigned,
             },
         department: (params.department || '').trim(),
         note: (params.note || '').trim(),
@@ -1652,7 +1714,10 @@ export const gasApi = {
       classNum: params.location === '교실' ? params.classNum ?? null : null,
       studentNo: params.location === '교실' ? params.studentNo ?? null : null,
       studentId: params.location === '교실' ? cleanSid : '',
-      studentName: params.location === '교실' ? (params.studentName || '').trim() : '',
+      studentName:
+        params.location === '교실' || params.location === '교원 배정'
+          ? (params.studentName || '').trim()
+          : '',
       email: (params.email || '').trim(),
       enrollmentStatus:
         params.location === '교실' ? params.enrollmentStatus || '재학' : '',
@@ -1664,7 +1729,9 @@ export const gasApi = {
             pen: true,
             case: true,
             charger: true,
-            handedOut: params.location === '교실' && !isUnassigned,
+            handedOut:
+              (params.location === '교실' || params.location === '교원 배정') &&
+              !isUnassigned,
           },
       department: (params.department || '').trim(),
       note: (params.note || '').trim(),
@@ -1740,19 +1807,23 @@ export const gasApi = {
       if (params.modelName !== undefined) target.modelName = params.modelName.trim();
       if (params.location !== undefined) target.location = params.location;
       if (params.status !== undefined) target.status = params.status;
-      if (params.studentId !== undefined) {
+      const nextLoc = params.location ?? target.location;
+      if (nextLoc !== '교실') {
+        target.grade = null;
+        target.classNum = null;
+        target.studentNo = null;
+        if (nextLoc === '교원 배정' || nextLoc === '교원 예비') {
+          target.studentId = '';
+        } else if (params.studentId !== undefined) {
+          target.studentId = params.studentId.trim();
+        }
+      } else if (params.studentId !== undefined) {
         const cleanSid = params.studentId.trim();
         target.studentId = cleanSid;
         const parsed = parseStudentId(cleanSid);
-        if (!cleanSid && (params.location === '보관' || params.status === '예비 보관')) {
-          target.grade = null;
-          target.classNum = null;
-          target.studentNo = null;
-        } else {
-          if (parsed.grade) target.grade = parsed.grade;
-          if (parsed.classNum) target.classNum = parsed.classNum;
-          if (parsed.studentNo) target.studentNo = parsed.studentNo;
-        }
+        if (parsed.grade) target.grade = parsed.grade;
+        if (parsed.classNum) target.classNum = parsed.classNum;
+        if (parsed.studentNo) target.studentNo = parsed.studentNo;
       }
       if (params.studentName !== undefined) target.studentName = params.studentName.trim();
       if (params.email !== undefined) target.email = params.email.trim();
@@ -1789,12 +1860,16 @@ export const gasApi = {
       ...baseSnapshot,
       devices: baseSnapshot.devices.map((d) => {
         if (d.deviceId !== params.deviceId) return d;
-        const cleanSid = params.studentId !== undefined ? params.studentId.trim() : d.studentId;
-        const parsed = params.studentId !== undefined ? parseStudentId(cleanSid) : null;
-        const clearClassFields =
-          params.studentId !== undefined &&
-          !cleanSid &&
-          (params.location === '보관' || params.status === '예비 보관');
+        const nextLoc = params.location !== undefined ? params.location : d.location;
+        const isTeacherLoc = nextLoc === '교원 배정' || nextLoc === '교원 예비';
+        const clearClassFields = nextLoc !== '교실';
+        const cleanSid = isTeacherLoc
+          ? ''
+          : params.studentId !== undefined
+          ? params.studentId.trim()
+          : d.studentId;
+        const parsed =
+          !clearClassFields && params.studentId !== undefined ? parseStudentId(cleanSid) : null;
         return {
           ...d,
           ip: params.ip.trim(),
@@ -1809,7 +1884,7 @@ export const gasApi = {
           manufacturer:
             params.manufacturer !== undefined ? params.manufacturer.trim() : d.manufacturer,
           modelName: params.modelName !== undefined ? params.modelName.trim() : d.modelName,
-          location: params.location !== undefined ? params.location : d.location,
+          location: nextLoc,
           status: params.status !== undefined ? params.status : d.status,
           studentId: cleanSid,
           grade: clearClassFields ? null : parsed?.grade ?? d.grade,
@@ -1910,7 +1985,7 @@ export const gasApi = {
       const source = mockDb.devices.find((d) => d.deviceId === params.sourceDeviceId);
       const spare = mockDb.devices.find((d) => d.deviceId === params.spareDeviceId);
       if (!source || !spare) throw new Error('교체 대상 또는 예비 기기를 찾을 수 없습니다.');
-      if (spare.location !== '보관') throw new Error('예비 보관 상태의 기기만 교체할 수 있습니다.');
+      if (!isStudentSpareDevice(spare)) throw new Error('학생 예비 기기만 교체할 수 있습니다.');
 
       const inherited = {
         grade: source.grade,
@@ -1935,9 +2010,9 @@ export const gasApi = {
       spare.components = { pen: true, case: true, charger: true, handedOut: true };
       spare.note = `${source.deviceId}에서 IP·배정 승계 (${new Date().toISOString().slice(0, 10)})`;
 
-      // 기존 고장 기기는 수리 위치로 자동 전환
-      source.location = '수리';
-      source.status = '수리중';
+      // 기존 고장 기기는 학생 예비(수리 중 상태)로 전환
+      source.location = '학생 예비';
+      source.status = '수리 중';
       source.grade = null;
       source.classNum = null;
       source.studentNo = null;
@@ -2056,7 +2131,7 @@ export const gasApi = {
 
       const dev = mockDb.devices.find((d) => d.deviceId === params.deviceId);
       if (dev) {
-        dev.status = '고장';
+        dev.status = '고장/파손';
       }
 
       appendMockAudit(
@@ -2095,7 +2170,7 @@ export const gasApi = {
 
       const dev = mockDb.devices.find((d) => d.deviceId === issue.deviceId);
       if (dev) {
-        if (params.status === '수리중') dev.status = '수리중';
+        if (params.status === '수리중') dev.status = '수리 중';
         if (params.status === '완료') dev.status = '정상';
       }
 
@@ -2308,16 +2383,19 @@ export const gasApi = {
     params: { added: DeviceRecord[]; modified: DeviceRecord[] }
   ): Promise<AppDataSnapshot> {
     const sanitizeForSheet = (d: DeviceRecord) => {
-      const isUnassigned = isUnassignedDeviceId(d.deviceId) || d.status === '미배정';
-      const parsed = parseStudentId(d.studentId);
-      const grade = d.grade ?? parsed.grade ?? null;
-      const classNum = d.classNum ?? parsed.classNum ?? null;
-      const studentNo = d.studentNo ?? parsed.studentNo ?? null;
-      const studentId =
-        String(d.studentId || '').trim() ||
-        (grade && classNum && studentNo
-          ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
-          : '');
+      const normalizedLoc = normalizeDeviceLocation(d.location);
+      const isTeacherLoc = normalizedLoc === '교원 배정' || normalizedLoc === '교원 예비';
+      const isUnassigned = !isTeacherLoc && (isUnassignedDeviceId(d.deviceId) || d.status === '미배정');
+      const parsed = isTeacherLoc ? { grade: null, classNum: null, studentNo: null } : parseStudentId(d.studentId);
+      const grade = isTeacherLoc ? null : d.grade ?? parsed.grade ?? null;
+      const classNum = isTeacherLoc ? null : d.classNum ?? parsed.classNum ?? null;
+      const studentNo = isTeacherLoc ? null : d.studentNo ?? parsed.studentNo ?? null;
+      const studentId = isTeacherLoc
+        ? ''
+        : String(d.studentId || '').trim() ||
+          (grade && classNum && studentNo
+            ? `${grade}${String(classNum).padStart(2, '0')}${String(studentNo).padStart(2, '0')}`
+            : '');
       const rawType = String(d.deviceType || d.modelName || '').trim();
       const safeDeviceType = /^(19|20)\d{2}$/.test(rawType) ? '' : rawType;
       const safeModelName = /^(19|20)\d{2}$/.test(String(d.modelName || '').trim())
@@ -2333,14 +2411,16 @@ export const gasApi = {
         brand: String(d.brand || '').trim(),
         manufacturer: String(d.manufacturer || '').trim(),
         modelName: safeModelName,
-        location: d.location || '교실',
+        location: normalizedLoc,
         grade: grade ?? '',
         classNum: classNum ?? '',
         studentNo: studentNo ?? '',
         studentId,
         studentName: String(d.studentName || '').trim(),
-        enrollmentStatus:
-          String(d.enrollmentStatus || '').trim() || (isUnassigned ? '재학' : ''),
+        email: String(d.email || '').trim(),
+        enrollmentStatus: isTeacherLoc
+          ? ''
+          : String(d.enrollmentStatus || '').trim() || (isUnassigned ? '재학' : ''),
         ip: String(d.ip || '').trim(),
         status: d.status || (isUnassigned ? '미배정' : '정상'),
         components: {
@@ -2349,6 +2429,7 @@ export const gasApi = {
           charger: d.components?.charger !== false,
           handedOut: isUnassigned ? false : d.components?.handedOut !== false,
         },
+        department: String(d.department || '').trim(),
         note: String(d.note || '').trim(),
       };
     };

@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  GraduationCap,
   LayoutGrid,
   List,
   Pencil,
@@ -44,17 +45,27 @@ import {
   canSwapDevice,
   canUploadCsv,
 } from '../utils/permissions';
+import {
+  isFaultyOrRepairStatus,
+  isStudentSpareDevice,
+  isTeacherAssignedDevice,
+  isTeacherCategoryDevice,
+  isTeacherSpareDevice,
+} from '../utils/deviceStatusLocation';
 import { IpWarningBadges } from './IpWarningBadges';
 
-export type DeviceFilterMode = 'all' | 'ip-warning' | 'faulty' | 'spare' | 'unassigned';
+export type DeviceFilterMode =
+  | 'all'
+  | 'ip-warning'
+  | 'faulty'
+  | 'student-spare'
+  | 'teacher'
+  | 'teacher-spare'
+  | 'unassigned';
 type GradeFilterValue = 'ALL' | 1 | 2 | 3;
 
 const isUnassignedDevice = (d: DeviceRecord): boolean =>
   d.status === '미배정' || isUnassignedDeviceId(d.deviceId);
-const isSpareDevice = (d: DeviceRecord): boolean =>
-  d.location === '보관' ||
-  String(d.location ?? '').trim() === '예비 보관' ||
-  d.status === '예비 보관';
 type SortKey = 'enrollment' | 'department' | 'note';
 type SortDirection = 'asc' | 'desc';
 
@@ -105,15 +116,50 @@ const getEnrollmentRank = (val: unknown): number => {
   return 2;
 };
 
-function resolveDeviceGrade(d: DeviceRecord): number | null {
-  if (d.grade != null && Number.isFinite(Number(d.grade)) && Number(d.grade) > 0) {
-    return Math.floor(Number(d.grade));
+function extractValidGrade(raw: unknown): 1 | 2 | 3 | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const direct = Number(trimmed);
+  if (Number.isFinite(direct)) {
+    const floored = Math.floor(direct);
+    if (floored === 1 || floored === 2 || floored === 3) return floored;
   }
-  const sid = getDisplayStudentId(d) || d.studentId || '';
-  const parsed = parseStudentId(sid);
-  if (parsed.grade != null && parsed.grade > 0) return parsed.grade;
-  const firstDigit = sid.trim().match(/^([123])/);
-  return firstDigit ? Number(firstDigit[1]) : null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits === '1' || digits === '2' || digits === '3') {
+    return Number(digits) as 1 | 2 | 3;
+  }
+  return null;
+}
+
+function resolveDeviceGrade(d: DeviceRecord): 1 | 2 | 3 | null {
+  // 교원 배정 / 교원 예비 / 학생 예비(구버전 예비 보관 포함)는 학년 집계·필터에서 제외
+  if (isTeacherCategoryDevice(d) || isStudentSpareDevice(d)) return null;
+
+  // 1) d.grade 문자열 변환 후 숫자 추출 ('2', '2학년', 2, ' 2 ' 모두 2로 인식)
+  const fromGrade = extractValidGrade(d.grade);
+  if (fromGrade != null) return fromGrade;
+
+  // 2) d.grade가 비어 있거나 유효하지 않으면 학번(d.studentId)의 첫 자리 숫자('1','2','3')로 판별
+  const rawSid = String(d.studentId ?? '').trim() || getDisplayStudentId(d);
+  const sidDigits = rawSid.replace(/\D/g, '');
+  if (sidDigits.length > 0) {
+    const first = Number(sidDigits[0]);
+    if (first === 1 || first === 2 || first === 3) return first;
+  }
+
+  // 3) 미배정 임시키(UNASSIGNED-학번) 보완
+  if (isUnassignedDeviceId(d.deviceId)) {
+    const idDigits = String(d.deviceId ?? '')
+      .replace(/^UNASSIGNED-/i, '')
+      .replace(/\D/g, '');
+    if (idDigits.length > 0) {
+      const first = Number(idDigits[0]);
+      if (first === 1 || first === 2 || first === 3) return first;
+    }
+  }
+
+  return null;
 }
 
 const COMMON_NETWORK_ITEMS = [
@@ -208,6 +254,7 @@ interface DevicesViewProps {
   onOpenIpEdit: (device: DeviceRecord) => void;
   onOpenSwapModal: (device: DeviceRecord) => void;
   onOpenCsvModal: () => void;
+  onOpenPromotionModal: () => void;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -228,6 +275,7 @@ export function DevicesView({
   onOpenIpEdit,
   onOpenSwapModal,
   onOpenCsvModal,
+  onOpenPromotionModal,
   onNotify,
 }: DevicesViewProps) {
   const isAdminMaster = canEditDeviceMasterFields(role, permissions);
@@ -322,8 +370,8 @@ export function DevicesView({
     return Array.from(set);
   }, [devices]);
 
-  const spareCount = useMemo(
-    () => devices.filter(isSpareDevice).length,
+  const studentSpareCount = useMemo(
+    () => devices.filter(isStudentSpareDevice).length,
     [devices]
   );
 
@@ -331,15 +379,13 @@ export function DevicesView({
     () => ({
       all: devices.length,
       'ip-warning': devices.filter((d) => anomalyMap.has(d.deviceId)).length,
-      faulty: devices.filter(
-        (d) =>
-          (d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관') ||
-          d.location === '수리'
-      ).length,
-      spare: spareCount,
+      faulty: devices.filter((d) => isFaultyOrRepairStatus(d.status)).length,
+      'student-spare': studentSpareCount,
+      teacher: devices.filter(isTeacherAssignedDevice).length,
+      'teacher-spare': devices.filter(isTeacherSpareDevice).length,
       unassigned: devices.filter(isUnassignedDevice).length,
     }),
-    [devices, anomalyMap, spareCount]
+    [devices, anomalyMap, studentSpareCount]
   );
 
   const gradeCounts = useMemo(() => {
@@ -365,13 +411,10 @@ export function DevicesView({
       .filter((d) => {
         const displayType = getDisplayDeviceType(d);
         if (filter === 'ip-warning' && !anomalyMap.has(d.deviceId)) return false;
-        if (
-          filter === 'faulty' &&
-          (d.status === '정상' || d.status === '미배정' || d.status === '예비 보관') &&
-          d.location !== '수리'
-        )
-          return false;
-        if (filter === 'spare' && !isSpareDevice(d)) return false;
+        if (filter === 'faulty' && !isFaultyOrRepairStatus(d.status)) return false;
+        if (filter === 'student-spare' && !isStudentSpareDevice(d)) return false;
+        if (filter === 'teacher' && !isTeacherAssignedDevice(d)) return false;
+        if (filter === 'teacher-spare' && !isTeacherSpareDevice(d)) return false;
         if (filter === 'unassigned' && !isUnassignedDevice(d)) return false;
         if (gradeFilter !== 'ALL' && resolveDeviceGrade(d) !== gradeFilter)
           return false;
@@ -455,12 +498,32 @@ export function DevicesView({
       string,
       { key: string; label: string; grade: number | null; classNum: number | null; items: DeviceRecord[] }
     >();
+    const SPECIAL_ORDER: Record<string, number> = {
+      STUDENT_SPARE: 1,
+      TEACHER_ASSIGNED: 2,
+      TEACHER_SPARE: 3,
+      UNASSIGNED: 4,
+    };
     for (const d of filtered) {
       const assigned = d.location === '교실' && d.grade != null && d.classNum != null;
-      const key = assigned ? `${Number(d.grade)}-${Number(d.classNum)}` : 'UNASSIGNED';
-      const label = assigned
-        ? `${Number(d.grade)}학년 ${Number(d.classNum)}반`
-        : '예비 · 미배정 기기';
+      let key: string;
+      let label: string;
+      if (assigned) {
+        key = `${Number(d.grade)}-${Number(d.classNum)}`;
+        label = `${Number(d.grade)}학년 ${Number(d.classNum)}반`;
+      } else if (isStudentSpareDevice(d)) {
+        key = 'STUDENT_SPARE';
+        label = '학생 예비 기기';
+      } else if (isTeacherAssignedDevice(d)) {
+        key = 'TEACHER_ASSIGNED';
+        label = '교원 배정 기기';
+      } else if (isTeacherSpareDevice(d)) {
+        key = 'TEACHER_SPARE';
+        label = '교원 예비 기기';
+      } else {
+        key = 'UNASSIGNED';
+        label = '미배정 · 기타 기기';
+      }
       const existing = groups.get(key);
       if (existing) {
         existing.items.push(d);
@@ -475,8 +538,9 @@ export function DevicesView({
       }
     }
     return Array.from(groups.values()).sort((a, b) => {
-      if (a.key === 'UNASSIGNED') return 1;
-      if (b.key === 'UNASSIGNED') return -1;
+      const aSpec = SPECIAL_ORDER[a.key] ?? 0;
+      const bSpec = SPECIAL_ORDER[b.key] ?? 0;
+      if (aSpec !== bSpec) return aSpec - bSpec;
       return compareGradeClass(a, b);
     });
   }, [filtered]);
@@ -592,7 +656,9 @@ export function DevicesView({
     parts.push(gradeFilter === 'ALL' ? '전체 학년' : `${gradeFilter}학년`);
     if (filter === 'ip-warning') parts.push('IP 경고');
     else if (filter === 'faulty') parts.push('고장·수리');
-    else if (filter === 'spare') parts.push('예비 보관');
+    else if (filter === 'student-spare') parts.push('학생 예비');
+    else if (filter === 'teacher') parts.push('교원');
+    else if (filter === 'teacher-spare') parts.push('교원 예비');
     else if (filter === 'unassigned') parts.push('미배정');
     if (yearFilter !== 'ALL') parts.push(`${yearFilter}년형`);
     if (typeFilter !== 'ALL') parts.push(typeFilter);
@@ -655,14 +721,25 @@ export function DevicesView({
           )}
 
           {allowUploadCsv && (
-            <button
-              type="button"
-              onClick={onOpenCsvModal}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              CSV 안전 일괄 업로드 (Diff)
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onOpenPromotionModal}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100 whitespace-nowrap"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
+                신학년도 진급 반영
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenCsvModal}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                CSV 안전 일괄 업로드 (Diff)
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -839,14 +916,14 @@ export function DevicesView({
         )}
       </section>
 
-      {/* [2줄] 학년 세그먼트 탭 + 상태 알약 뱃지 + 검색창 한 줄 통합 */}
+      {/* [2줄] 3그룹 필터 바(학생/전체 · 교원 · 상태 뱃지) + 검색창 통합 */}
       <div className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between print:hidden">
         <div className="flex flex-wrap items-center gap-2">
-          {/* 좌측: 학년 세그먼트 탭 */}
+          {/* 그룹 1 (학생/전체): [전체] [1학년] [2학년] [3학년] [학생 예비] */}
           <div
             role="tablist"
-            aria-label="학년별 기기 필터"
-            className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+            aria-label="학생 및 전체 기기 필터"
+            className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
           >
             {(
               [
@@ -856,7 +933,14 @@ export function DevicesView({
                 [3, '3학년'],
               ] as const
             ).map(([key, label]) => {
-              const active = gradeFilter === key;
+              const isLocationScopeActive =
+                filter === 'student-spare' ||
+                filter === 'teacher' ||
+                filter === 'teacher-spare';
+              const active =
+                key === 'ALL'
+                  ? gradeFilter === 'ALL' && !isLocationScopeActive
+                  : gradeFilter === key && !isLocationScopeActive;
               const count = gradeCounts[key];
               const isEmpty = key !== 'ALL' && count === 0;
               return (
@@ -865,8 +949,23 @@ export function DevicesView({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setGradeFilter(key)}
-                  className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                  onClick={() => {
+                    if (key === 'ALL') {
+                      setGradeFilter('ALL');
+                      if (
+                        isLocationScopeActive ||
+                        (gradeFilter === 'ALL' && filter !== 'all')
+                      ) {
+                        setFilter('all');
+                      }
+                    } else {
+                      setGradeFilter(key);
+                      if (isLocationScopeActive) {
+                        setFilter('all');
+                      }
+                    }
+                  }}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
                     active
                       ? 'bg-slate-900 text-white shadow-xs'
                       : isEmpty
@@ -889,19 +988,120 @@ export function DevicesView({
                 </button>
               );
             })}
+
+            {(() => {
+              const active = filter === 'student-spare';
+              const count = counts['student-spare'];
+              const isEmpty = count === 0;
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => {
+                    const nextFilter = filter === 'student-spare' ? 'all' : 'student-spare';
+                    setFilter(nextFilter);
+                    if (nextFilter === 'student-spare') {
+                      setGradeFilter('ALL');
+                    }
+                  }}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    active
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : isEmpty
+                      ? 'text-slate-400 hover:bg-white/60 hover:text-slate-600'
+                      : 'text-slate-700 hover:bg-white/80 hover:text-slate-900'
+                  }`}
+                >
+                  <span>학생 예비</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      active
+                        ? 'text-slate-300'
+                        : isEmpty
+                        ? 'text-slate-300'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    ({count})
+                  </span>
+                </button>
+              );
+            })()}
           </div>
 
-          {/* 중앙: 상태 필터 컴팩트 알약 뱃지 ('전체' 중복 제거, 토글 해제 지원) */}
+          <div aria-hidden="true" className="hidden h-5 w-px bg-slate-200 sm:block" />
+
+          {/* 그룹 2 (교원): [교원] [교원 예비] */}
+          <div
+            role="group"
+            aria-label="교원 기기 필터"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-indigo-200/80 bg-indigo-50/60 p-0.5"
+          >
+            {(
+              [
+                [
+                  'teacher',
+                  '교원',
+                  'text-indigo-800 hover:bg-white/80 hover:text-indigo-950',
+                  'bg-indigo-600 text-white shadow-xs',
+                ],
+                [
+                  'teacher-spare',
+                  '교원 예비',
+                  'text-slate-700 hover:bg-white/80 hover:text-slate-900',
+                  'bg-slate-700 text-white shadow-xs',
+                ],
+              ] as const
+            ).map(([key, label, idleTone, activeTone]) => {
+              const active = filter === key;
+              const count = counts[key];
+              const isEmpty = count === 0;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    const nextFilter = filter === key ? 'all' : key;
+                    setFilter(nextFilter);
+                    if (nextFilter !== 'all') {
+                      setGradeFilter('ALL');
+                    }
+                  }}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap tabular-nums ${
+                    active
+                      ? activeTone
+                      : isEmpty
+                      ? 'text-slate-400 hover:bg-white/60 hover:text-slate-600'
+                      : idleTone
+                  }`}
+                >
+                  <span>{label}</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      active ? 'text-white/80' : isEmpty ? 'text-slate-300' : 'opacity-70'
+                    }`}
+                  >
+                    ({count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div aria-hidden="true" className="hidden h-5 w-px bg-slate-200 sm:block" />
+
+          {/* 그룹 3 (상태 뱃지): [IP 경고] [고장·수리] [미배정] */}
           <div
             role="group"
             aria-label="상태 필터"
-            className="flex flex-wrap items-center gap-1.5"
+            className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200/80 bg-slate-50/70 px-1.5 py-0.5"
           >
             {(
               [
                 ['ip-warning', 'IP 경고', 'border-red-200 bg-red-50 text-red-700', 'bg-red-600 text-white border-red-600'],
                 ['faulty', '고장·수리', 'border-amber-200 bg-amber-50 text-amber-800', 'bg-amber-500 text-white border-amber-500'],
-                ['spare', '예비 보관', 'border-slate-200 bg-white text-slate-600', 'bg-slate-800 text-white border-slate-800'],
                 ['unassigned', '미배정', 'border-indigo-200 bg-indigo-50 text-indigo-700', 'bg-indigo-600 text-white border-indigo-600'],
               ] as const
             ).map(([key, label, idleTone, activeTone]) => {
@@ -912,7 +1112,7 @@ export function DevicesView({
                   key={key}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setFilter((prev) => (prev === key ? 'all' : key))}
+                  onClick={() => setFilter(filter === key ? 'all' : key)}
                   className={`inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
                     active
                       ? activeTone
@@ -1237,16 +1437,20 @@ export function DevicesView({
 
         const renderRow = (d: DeviceRecord) => {
           const anomalies = anomalyMap.get(d.deviceId);
-          const canSwap = d.location === '교실' && spareCount > 0;
+          const canSwap = d.location === '교실' && studentSpareCount > 0;
+          const isStudentSpareRow = isStudentSpareDevice(d);
+          const isTeacherRow = isTeacherAssignedDevice(d);
+          const isTeacherSpareRow = isTeacherSpareDevice(d);
+          const isTeacherAnyRow = isTeacherRow || isTeacherSpareRow;
           const enrollRank = getEnrollmentRank(d.enrollmentStatus);
-          const isEnrolledActive = enrollRank === 1;
-          const inactiveStudent = enrollRank === 0;
-          const displaySid = String(d.studentId || '').trim() || getDisplayStudentId(d) || '-';
+          const isEnrolledActive = !isTeacherAnyRow && enrollRank === 1;
+          const inactiveStudent = !isTeacherAnyRow && enrollRank === 0;
+          const displaySid = isTeacherAnyRow
+            ? '-'
+            : String(d.studentId || '').trim() || getDisplayStudentId(d) || '-';
           const displayDeviceModel = getDisplayDeviceType(d) || '-';
           const isUnassigned = isUnassignedDeviceId(d.deviceId) || d.status === '미배정';
-          const isSpareRow = isSpareDevice(d);
-          const isFaultyRow =
-            d.status !== '정상' && d.status !== '미배정' && d.status !== '예비 보관';
+          const isFaultyRow = isFaultyOrRepairStatus(d.status);
 
           return (
             <tr
@@ -1259,19 +1463,27 @@ export function DevicesView({
                   : 'hover:bg-slate-50/70'
               }
             >
-              {/* 1. 학번 (예비 보관 기기이고 학번이 비어 있으면 '예비 보관' 뱃지 표시) */}
+              {/* 1. 학번 (배치 위치별 뱃지 표시) */}
               <td className="px-1.5 py-2 text-left align-middle font-mono text-xs font-semibold text-slate-900 whitespace-nowrap tabular-nums">
-                {isSpareRow ? (
+                {isTeacherRow ? (
+                  <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-indigo-700 whitespace-nowrap">
+                    교원
+                  </span>
+                ) : isTeacherSpareRow ? (
+                  <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                    교원예비
+                  </span>
+                ) : isStudentSpareRow ? (
                   displaySid === '-' ? (
-                    <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-slate-700 whitespace-nowrap">
-                      예비 보관
+                    <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+                      학생예비
                     </span>
                   ) : (
-                    <div className="flex flex-col items-start gap-0.5">
-                      <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-700 whitespace-nowrap">
-                        예비 보관
+                    <div className="inline-flex items-center gap-1">
+                      <span>{displaySid}</span>
+                      <span className="inline-flex items-center rounded border border-amber-200 bg-amber-50 px-1 py-0.5 font-sans text-[10px] leading-none font-semibold text-amber-800 whitespace-nowrap">
+                        예비
                       </span>
-                      <span className="text-[11px] text-slate-500">{displaySid}</span>
                     </div>
                   )
                 ) : (
@@ -1339,9 +1551,9 @@ export function DevicesView({
                 {d.serial || '-'}
               </td>
 
-              {/* 7. 재학여부 */}
+              {/* 7. 재학여부 (교원 기기는 빈 값 '-' 표시) */}
               <td className="px-1.5 py-2 text-left align-middle whitespace-nowrap">
-                {d.enrollmentStatus ? (
+                {!isTeacherAnyRow && d.enrollmentStatus ? (
                   <span
                     className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${
                       isEnrolledActive
@@ -1395,11 +1607,10 @@ export function DevicesView({
                       미배정
                     </span>
                   ) : (
-                    !isSpareRow &&
-                    d.status !== '정상' && (
+                    isFaultyRow && (
                       <span
                         className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
-                          d.status === '수리중'
+                          d.status === '수리 대기' || d.status === '수리 중'
                             ? 'border-amber-200 bg-amber-50 text-amber-800'
                             : 'border-red-200 bg-red-50 text-red-700'
                         }`}

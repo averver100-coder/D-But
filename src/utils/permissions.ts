@@ -34,8 +34,9 @@ export const ADMIN_FULL_PERMISSIONS: RolePermissionFlags = {
 
 export const STATUS_CHECK_OPTIONS: readonly DeviceStatus[] = [
   '정상',
-  '고장',
-  '수리중',
+  '수리 대기',
+  '수리 중',
+  '고장/파손',
   '분실',
 ] as const;
 

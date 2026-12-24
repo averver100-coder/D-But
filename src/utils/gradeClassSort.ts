@@ -67,7 +67,7 @@ export function getDisplayStudentId(item: {
   studentNo?: number | string | null;
   location?: string | null;
 }): string {
-  const rawId = (item.studentId ?? '').trim();
+  const rawId = String(item.studentId ?? '').trim();
   if (rawId) return rawId;
   if (item.location && item.location !== '교실') return '';
   const g = Number(item.grade);
