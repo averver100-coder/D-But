@@ -23,7 +23,9 @@ import {
   UserRole,
 } from './types';
 import {
+  clearRawNonStandardEnrollmentDeviceIds,
   gasApi,
+  getRawNonStandardEnrollmentDeviceIds,
   registerAuthFailureHandler,
   resolveCommonWifi,
 } from './services/gasApi';
@@ -42,6 +44,7 @@ import { isUnassignedDeviceId, parseStudentId } from './utils/gradeClassSort';
 import {
   isStudentSpareDevice,
   isTeacherCategoryDevice,
+  normalizeEnrollmentStatus,
 } from './utils/deviceStatusLocation';
 import {
   canCreateOrDeleteDevice,
@@ -676,7 +679,10 @@ export default function App() {
           ? (params.studentName || '').trim()
           : '',
       email: (params.email || '').trim(),
-      enrollmentStatus: params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+      enrollmentStatus:
+        params.location === '교실'
+          ? normalizeEnrollmentStatus(params.enrollmentStatus, { defaultValue: 'O' })
+          : '',
       ip: params.ip.trim(),
       status: resolvedStatus,
       components: params.components
@@ -823,10 +829,11 @@ export default function App() {
         studentName:
           params.studentName !== undefined ? params.studentName.trim() : d.studentName,
         email: params.email !== undefined ? params.email.trim() : d.email,
-        enrollmentStatus:
-          params.enrollmentStatus !== undefined
-            ? params.enrollmentStatus.trim()
-            : d.enrollmentStatus,
+        enrollmentStatus: isTeacherLoc
+          ? ''
+          : params.enrollmentStatus !== undefined
+          ? normalizeEnrollmentStatus(params.enrollmentStatus)
+          : normalizeEnrollmentStatus(d.enrollmentStatus),
         department:
           params.department !== undefined ? params.department.trim() : d.department,
         note: params.note !== undefined ? params.note : d.note,
@@ -1393,6 +1400,53 @@ export default function App() {
     }
   };
 
+  const nonStandardEnrollmentIds = useMemo(() => {
+    if (!data) return [];
+    return getRawNonStandardEnrollmentDeviceIds();
+  }, [data]);
+
+  const handleNormalizeSheetEnrollments = async () => {
+    if (!session || !canEditDeviceMasterFields(session.role, rolePermissions)) {
+      showToast('error', '재학여부 일괄 정리는 최고관리자만 가능합니다.');
+      return;
+    }
+    if (!data) return;
+    const idSet = new Set(nonStandardEnrollmentIds);
+    const targets = data.devices
+      .filter((d) => idSet.has(d.deviceId) && !isTeacherCategoryDevice(d))
+      .map((d) => ({
+        ...d,
+        components: { ...d.components },
+        enrollmentStatus: normalizeEnrollmentStatus(d.enrollmentStatus, {
+          defaultValue: 'O',
+        }),
+      }));
+
+    if (targets.length === 0) {
+      clearRawNonStandardEnrollmentDeviceIds();
+      showToast('info', '모든 기기의 재학여부가 이미 영문 O/X로 통일되어 있습니다.');
+      return;
+    }
+
+    try {
+      const snap = await gasApi.applyCsvDiff(session, {
+        added: [],
+        modified: targets,
+      });
+      clearRawNonStandardEnrollmentDeviceIds(targets.map((t) => t.deviceId));
+      setData(snap);
+      showToast(
+        'success',
+        `Google Sheets 재학여부 ${targets.length}건을 영문 O/X로 일괄 변환했습니다.`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '재학여부 일괄 변환에 실패했습니다.'
+      );
+    }
+  };
+
   const handleRollover = async () => {
     if (!session || !requireAdminOrReject('학년도 전환')) return;
     try {
@@ -1875,6 +1929,8 @@ export default function App() {
                     onOpenSwapModal={handleOpenSwapModalGuarded}
                     onOpenCsvModal={handleOpenCsvModalGuarded}
                     onOpenPromotionModal={handleOpenPromotionModalGuarded}
+                    nonStandardEnrollmentCount={nonStandardEnrollmentIds.length}
+                    onNormalizeSheetEnrollments={handleNormalizeSheetEnrollments}
                     onNotify={showToast}
                   />
                 )}

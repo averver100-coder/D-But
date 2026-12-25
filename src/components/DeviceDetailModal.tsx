@@ -6,7 +6,10 @@ import {
   canEditDeviceMasterFields,
   canEditDeviceStatusAndComponents,
 } from '../utils/permissions';
-import { getDeviceLocationLabel } from '../utils/deviceStatusLocation';
+import {
+  getDeviceLocationLabel,
+  normalizeEnrollmentStatus,
+} from '../utils/deviceStatusLocation';
 import { IpWarningBadges } from './IpWarningBadges';
 
 interface DeviceDetailModalProps {
@@ -173,7 +176,7 @@ export function DeviceDetailModal({
           <div>
             <dt className="text-slate-500">재학여부</dt>
             <dd className="mt-0.5 font-semibold text-slate-900">
-              {device.enrollmentStatus || '-'}
+              {normalizeEnrollmentStatus(device.enrollmentStatus) || '-'}
             </dd>
           </div>
           <div>

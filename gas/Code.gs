@@ -699,7 +699,10 @@ function handleCreateDevice_(payload, authUser) {
         : '',
     email: rawEmail,
     enrollmentStatus: isClassroom
-      ? String(payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : '재학').trim()
+      ? normalizeEnrollmentStatusGas_(
+          payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : 'O',
+          'O'
+        )
       : '',
     ip: String(payload.ip || '').trim(),
     status: normalizedStatus,
@@ -854,9 +857,10 @@ function handleUpdateDeviceNetwork_(payload, authUser) {
         patch.email = incomingEmail;
       }
       if (payload.enrollmentStatus !== undefined || payload.isEnrolled !== undefined) {
-        patch.enrollmentStatus = String(
-          payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : payload.isEnrolled
-        ).trim();
+        patch.enrollmentStatus = normalizeEnrollmentStatusGas_(
+          payload.enrollmentStatus !== undefined ? payload.enrollmentStatus : payload.isEnrolled,
+          ''
+        );
       }
       if (incomingDepartment !== undefined) {
         patch.department = incomingDepartment;
@@ -2885,6 +2889,58 @@ function padRowToLength_(row, len) {
   return out;
 }
 
+function normalizeEnrollmentStatusGas_(raw, defaultValue) {
+  const fallback = defaultValue !== undefined ? String(defaultValue) : '';
+  if (raw === true) return 'O';
+  if (raw === false) return 'X';
+  const trimmed = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!trimmed) return fallback;
+  const compact = trimmed.replace(/\s+/g, '');
+  const upper = compact.toUpperCase();
+
+  if (
+    compact === '×' ||
+    compact === '✕' ||
+    compact === '✖' ||
+    compact === '✘' ||
+    compact === 'Ⅹ' ||
+    compact === 'ⅹ' ||
+    compact === 'Ｘ' ||
+    compact === 'ｘ' ||
+    upper === 'X' ||
+    upper === 'N' ||
+    upper === 'FALSE' ||
+    compact.indexOf('비재학') !== -1 ||
+    compact.indexOf('미재학') !== -1 ||
+    compact.indexOf('전출') !== -1 ||
+    compact.indexOf('자퇴') !== -1 ||
+    compact.indexOf('휴학') !== -1 ||
+    compact.indexOf('졸업') !== -1 ||
+    compact.indexOf('제적') !== -1
+  ) {
+    return 'X';
+  }
+
+  if (
+    compact === '○' ||
+    compact === '◯' ||
+    compact === '●' ||
+    compact === '〇' ||
+    compact === 'Ｏ' ||
+    compact === 'ｏ' ||
+    upper === 'O' ||
+    upper === 'Y' ||
+    upper === 'TRUE' ||
+    compact === '재학' ||
+    compact.indexOf('재학') !== -1
+  ) {
+    return 'O';
+  }
+
+  return trimmed;
+}
+
+
 function isDeviceTypeHeaderMatch_(norm) {
   if (!norm) return false;
   const stripped = stripHeaderDecorations_(norm);
@@ -3311,7 +3367,9 @@ function readDevicesAsObjects_() {
     const finalClassNum = isTeacherLoc ? null : classNum;
     const finalStudentNo = isTeacherLoc ? null : studentNo;
     const finalStudentId = isTeacherLoc ? '' : studentId;
-    const resolvedEnroll = isTeacherLoc ? '' : rawEnroll || '';
+    const resolvedEnroll = isTeacherLoc
+      ? ''
+      : normalizeEnrollmentStatusGas_(rawEnroll, '');
 
     result.push({
       studentId: finalStudentId,
@@ -3395,13 +3453,14 @@ function buildDeviceRowByHeaders_(headers, d, baseRow, nowIso) {
   const studentName = String(d.studentName || d.name || '').trim();
   const deviceId = String(d.deviceId || d.assetId || '').trim();
   const serial = String(d.serial || d.serialNumber || '').trim();
-  const enrollmentStatus = String(
+  const enrollmentStatus = normalizeEnrollmentStatusGas_(
     d.enrollmentStatus !== undefined
       ? d.enrollmentStatus
       : d.isEnrolled !== undefined
       ? d.isEnrolled
-      : ''
-  ).trim();
+      : '',
+    ''
+  );
   const deviceType = String(
     d.deviceType || d.deviceModel || d.model || d.modelName || d['기기종류'] || ''
   ).trim();

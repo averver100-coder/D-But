@@ -5,6 +5,7 @@ import {
   isStudentSpareDevice,
   normalizeDeviceLocation,
   normalizeDeviceStatus,
+  normalizeEnrollmentStatus,
   VALID_DEVICE_LOCATIONS,
   VALID_DEVICE_STATUSES,
 } from '../utils/deviceStatusLocation';
@@ -397,15 +398,24 @@ function toNullableInt(val: unknown): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
 }
 
+const rawNonStandardEnrollmentIds = new Set<string>();
+
+export function getRawNonStandardEnrollmentDeviceIds(): string[] {
+  return Array.from(rawNonStandardEnrollmentIds);
+}
+
+export function clearRawNonStandardEnrollmentDeviceIds(deviceIds?: string[]): void {
+  if (!deviceIds) {
+    rawNonStandardEnrollmentIds.clear();
+    return;
+  }
+  for (const id of deviceIds) {
+    rawNonStandardEnrollmentIds.delete(id);
+  }
+}
+
 function normalizeEnrollmentValue(raw: unknown): string {
-  if (raw === true) return 'O';
-  if (raw === false) return 'X';
-  const s = String(raw ?? '').trim();
-  if (!s) return '';
-  const upper = s.toUpperCase();
-  if (upper === 'O' || upper === 'TRUE') return 'O';
-  if (upper === 'X' || upper === 'FALSE') return 'X';
-  return s;
+  return normalizeEnrollmentStatus(raw);
 }
 
 function normalizeObjKey(k: string): string {
@@ -446,9 +456,10 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   let rawIp = String(pick('ip', 'IP', '무선IP', 'IP주소')).trim();
   const rawDeviceId = String(pick('deviceId', 'assetId', '관리번호', '기기관리번호')).trim();
   const rawSerial = String(pick('serial', 'serialNumber', '시리얼번호', '시리얼', 'S/N', 'SN')).trim();
-  let rawEnroll = normalizeEnrollmentValue(
-    pick('enrollmentStatus', 'isEnrolled', '재학여부', '학적상태', '학적')
-  );
+  const rawEnrollPicked = pick('enrollmentStatus', 'isEnrolled', '재학여부', '학적상태', '학적');
+  const rawEnrollOriginalText =
+    typeof rawEnrollPicked === 'boolean' ? '' : String(rawEnrollPicked ?? '').trim();
+  let rawEnroll = normalizeEnrollmentValue(rawEnrollPicked);
   let rawDeviceType = String(
     pick(
       'deviceModel',
@@ -622,6 +633,15 @@ function normalizeDeviceRecord(raw: unknown): DeviceRecord {
   });
 
   const isTeacherLocation = location === '교원 배정' || location === '교원 예비';
+  if (
+    !isTeacherLocation &&
+    rawDeviceId &&
+    rawEnrollOriginalText &&
+    rawEnroll &&
+    rawEnrollOriginalText !== rawEnroll
+  ) {
+    rawNonStandardEnrollmentIds.add(rawDeviceId);
+  }
   const grade = isTeacherLocation ? null : rawGrade;
   const classNum = isTeacherLocation ? null : rawClassNum;
   const studentNo = isTeacherLocation ? null : rawStudentNo;
@@ -789,6 +809,7 @@ export function resolveCommonWifi(rawConfig: unknown): {
 }
 
 function normalizeSnapshot(raw: Partial<AppDataSnapshot>): AppDataSnapshot {
+  rawNonStandardEnrollmentIds.clear();
   const users = Array.isArray(raw.users) ? raw.users.map(normalizeUserRecord) : [];
   const rawModels = Array.isArray(raw.deviceModels) ? raw.deviceModels : [];
   const modelById = new Map<string, DeviceModelRecord>(
@@ -1661,7 +1682,9 @@ export const gasApi = {
             : '',
         email: (params.email || '').trim(),
         enrollmentStatus:
-          params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+          params.location === '교실'
+            ? normalizeEnrollmentStatus(params.enrollmentStatus, { defaultValue: 'O' })
+            : '',
         ip: params.ip.trim(),
         status: resolvedStatus,
         components: params.components
@@ -1689,11 +1712,17 @@ export const gasApi = {
       return this.fetchBootstrap(true);
     }
 
+    const normalizedCreateEnroll =
+      params.location === '교실'
+        ? normalizeEnrollmentStatus(params.enrollmentStatus, { defaultValue: 'O' })
+        : '';
+
     const res = await postGas({
       action: 'createDevice',
       actor: session.name,
       role: session.role,
       ...params,
+      enrollmentStatus: normalizedCreateEnroll,
       deviceId: cleanId,
       status: resolvedStatus,
     });
@@ -1719,8 +1748,7 @@ export const gasApi = {
           ? (params.studentName || '').trim()
           : '',
       email: (params.email || '').trim(),
-      enrollmentStatus:
-        params.location === '교실' ? params.enrollmentStatus || '재학' : '',
+      enrollmentStatus: normalizedCreateEnroll,
       ip: params.ip.trim(),
       status: resolvedStatus,
       components: params.components
@@ -1828,7 +1856,10 @@ export const gasApi = {
       if (params.studentName !== undefined) target.studentName = params.studentName.trim();
       if (params.email !== undefined) target.email = params.email.trim();
       if (params.enrollmentStatus !== undefined) {
-        target.enrollmentStatus = params.enrollmentStatus.trim();
+        target.enrollmentStatus =
+          nextLoc === '교원 배정' || nextLoc === '교원 예비'
+            ? ''
+            : normalizeEnrollmentStatus(params.enrollmentStatus);
       }
       if (params.department !== undefined) target.department = params.department.trim();
       if (params.note !== undefined) target.note = params.note;
@@ -1843,11 +1874,21 @@ export const gasApi = {
       return persistSnapshotCache(cloneSnapshotFromMock());
     }
 
+    const normalizedEditEnroll =
+      params.enrollmentStatus !== undefined
+        ? params.location === '교원 배정' || params.location === '교원 예비'
+          ? ''
+          : normalizeEnrollmentStatus(params.enrollmentStatus)
+        : undefined;
+
     const res = await postGas({
       action: 'updateDeviceNetwork',
       actor: session.name,
       role: session.role,
       ...params,
+      ...(normalizedEditEnroll !== undefined
+        ? { enrollmentStatus: normalizedEditEnroll }
+        : {}),
     });
 
     // 저장 직후 전체 bootstrap 재조회 없이 로컬 스냅샷 갱신으로 마무리
@@ -1893,10 +1934,11 @@ export const gasApi = {
           studentName:
             params.studentName !== undefined ? params.studentName.trim() : d.studentName,
           email: params.email !== undefined ? params.email.trim() : d.email,
-          enrollmentStatus:
-            params.enrollmentStatus !== undefined
-              ? params.enrollmentStatus.trim()
-              : d.enrollmentStatus,
+          enrollmentStatus: isTeacherLoc
+            ? ''
+            : normalizedEditEnroll !== undefined
+            ? normalizedEditEnroll
+            : normalizeEnrollmentStatus(d.enrollmentStatus),
           department:
             params.department !== undefined ? params.department.trim() : d.department,
           note: params.note !== undefined ? params.note : d.note,
@@ -2420,7 +2462,9 @@ export const gasApi = {
         email: String(d.email || '').trim(),
         enrollmentStatus: isTeacherLoc
           ? ''
-          : String(d.enrollmentStatus || '').trim() || (isUnassigned ? '재학' : ''),
+          : normalizeEnrollmentStatus(d.enrollmentStatus, {
+              defaultValue: isUnassigned ? 'O' : '',
+            }),
         ip: String(d.ip || '').trim(),
         status: d.status || (isUnassigned ? '미배정' : '정상'),
         components: {

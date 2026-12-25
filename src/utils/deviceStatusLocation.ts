@@ -177,3 +177,70 @@ export function isFaultyOrRepairStatus(status: DeviceStatus | string | null | un
     compact === '분실'
   );
 }
+
+/**
+ * 재학여부 값을 영문 대문자 'O' / 'X'로 통일 정규화
+ * - ○, ◯, ●, 〇, Ｏ, o, O, 재학 -> 'O'
+ * - ×, ✕, ✖, ✘, Ⅹ, Ｘ, x, X, 비재학, 전출, 자퇴, 휴학, 졸업, 제적 -> 'X'
+ * - 빈 값은 options.defaultValue (기본 '') 반환
+ */
+export function normalizeEnrollmentStatus(
+  val: unknown,
+  options?: { defaultValue?: 'O' | 'X' | ''; strictOX?: boolean }
+): string {
+  if (val === true) return 'O';
+  if (val === false) return 'X';
+
+  const trimmed = String(val ?? '').trim();
+  if (!trimmed) return options?.defaultValue ?? '';
+
+  const compact = trimmed.replace(/\s+/g, '');
+  const nfkcUpper = compact.normalize('NFKC').toUpperCase();
+
+  // X 계열을 먼저 검사 ('비재학', '미재학' 등이 '재학'에 매칭되지 않도록)
+  if (
+    compact === '×' ||
+    compact === '✕' ||
+    compact === '✖' ||
+    compact === '✘' ||
+    compact === 'Ⅹ' ||
+    compact === 'ⅹ' ||
+    compact === 'Ｘ' ||
+    compact === 'ｘ' ||
+    nfkcUpper === 'X' ||
+    nfkcUpper === 'N' ||
+    nfkcUpper === 'FALSE' ||
+    compact.includes('비재학') ||
+    compact.includes('미재학') ||
+    compact.includes('전출') ||
+    compact.includes('자퇴') ||
+    compact.includes('휴학') ||
+    compact.includes('졸업') ||
+    compact.includes('제적')
+  ) {
+    return 'X';
+  }
+
+  // O 계열 검사
+  if (
+    compact === '○' ||
+    compact === '◯' ||
+    compact === '●' ||
+    compact === '〇' ||
+    compact === 'Ｏ' ||
+    compact === 'ｏ' ||
+    nfkcUpper === 'O' ||
+    nfkcUpper === 'Y' ||
+    nfkcUpper === 'TRUE' ||
+    compact === '재학' ||
+    compact.includes('재학')
+  ) {
+    return 'O';
+  }
+
+  if (options?.strictOX) {
+    return options?.defaultValue || 'O';
+  }
+  return trimmed;
+}
+

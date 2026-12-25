@@ -26,6 +26,7 @@ import { IpWarningBadges } from './IpWarningBadges';
 import { CommonWifiBanner } from './CommonWifiBanner';
 import { ChargerOverviewPanel } from './ChargerOverviewPanel';
 import { compareGradeClass, getDisplayDeviceId } from '../utils/gradeClassSort';
+import { normalizeEnrollmentStatus } from '../utils/deviceStatusLocation';
 import {
   canEditDeviceMasterFields,
   canEditDeviceStatusAndComponents,
@@ -721,20 +722,21 @@ export function InspectionView({
                     <span className="text-base font-bold text-slate-900">
                       {device.studentName || '미배정'}
                     </span>
-                    {device.enrollmentStatus && (
-                      <span
-                        className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
-                          device.enrollmentStatus === '재학' ||
-                          device.enrollmentStatus.trim().toUpperCase() === 'O' ||
-                          device.enrollmentStatus.trim() === '○' ||
-                          device.enrollmentStatus.trim() === '◯'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-red-100 text-red-700'
-                        }`}
-                      >
-                        {device.enrollmentStatus}
-                      </span>
-                    )}
+                    {(() => {
+                      const normEnroll = normalizeEnrollmentStatus(device.enrollmentStatus);
+                      if (!normEnroll) return null;
+                      return (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
+                            normEnroll === 'O'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-red-100 text-red-700'
+                          }`}
+                        >
+                          {normEnroll}
+                        </span>
+                      );
+                    })()}
                     <IpWarningBadges anomalies={anomalies} />
                   </div>
 

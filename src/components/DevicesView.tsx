@@ -51,6 +51,7 @@ import {
   isTeacherAssignedDevice,
   isTeacherCategoryDevice,
   isTeacherSpareDevice,
+  normalizeEnrollmentStatus,
 } from '../utils/deviceStatusLocation';
 import { IpWarningBadges } from './IpWarningBadges';
 
@@ -69,49 +70,13 @@ const isUnassignedDevice = (d: DeviceRecord): boolean =>
 type SortKey = 'enrollment' | 'department' | 'note';
 type SortDirection = 'asc' | 'desc';
 
-const ENROLLMENT_X_SET = new Set([
-  'X',
-  '×',
-  '✕',
-  '✖',
-  '✘',
-  '비재학',
-  '전출',
-  '자퇴',
-  '휴학',
-  '미재학',
-  '졸업',
-  '제적',
-  'FALSE',
-  'N',
-]);
-
-const ENROLLMENT_O_SET = new Set([
-  'O',
-  '○',
-  '◯',
-  '〇',
-  '●',
-  '재학',
-  'TRUE',
-  'Y',
-]);
-
 const getEnrollmentRank = (val: unknown): number => {
-  const s = String(val ?? '')
-    .trim()
-    .normalize('NFKC')
-    .replace(/\s+/g, '')
-    .toUpperCase();
-  if (!s) return 2;
-  // X 계열 (비재학, 전출, 자퇴, 휴학 등) -> 0
-  if (ENROLLMENT_X_SET.has(s)) {
-    return 0;
-  }
-  // O 계열 (재학) -> 1
-  if (ENROLLMENT_O_SET.has(s)) {
-    return 1;
-  }
+  const norm = normalizeEnrollmentStatus(val);
+  if (!norm) return 2;
+  // X 계열 -> 0
+  if (norm === 'X') return 0;
+  // O 계열 -> 1
+  if (norm === 'O') return 1;
   // 빈 값/기타 -> 2
   return 2;
 };
@@ -255,6 +220,8 @@ interface DevicesViewProps {
   onOpenSwapModal: (device: DeviceRecord) => void;
   onOpenCsvModal: () => void;
   onOpenPromotionModal: () => void;
+  nonStandardEnrollmentCount?: number;
+  onNormalizeSheetEnrollments?: () => Promise<void>;
   onNotify?: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -276,6 +243,8 @@ export function DevicesView({
   onOpenSwapModal,
   onOpenCsvModal,
   onOpenPromotionModal,
+  nonStandardEnrollmentCount = 0,
+  onNormalizeSheetEnrollments,
   onNotify,
 }: DevicesViewProps) {
   const isAdminMaster = canEditDeviceMasterFields(role, permissions);
@@ -303,6 +272,7 @@ export function DevicesView({
   const [draftWifiId, setDraftWifiId] = useState(commonWifiId);
   const [draftWifiPw, setDraftWifiPw] = useState(commonWifiPw);
   const [savingWifi, setSavingWifi] = useState(false);
+  const [normalizingEnrollments, setNormalizingEnrollments] = useState(false);
 
   // Export dropdown & print timestamp state
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -360,14 +330,15 @@ export function DevicesView({
   const availableEnrollments = useMemo(() => {
     const set = new Set<string>();
     for (const d of devices) {
-      if (d.enrollmentStatus && d.enrollmentStatus.trim()) {
-        set.add(d.enrollmentStatus.trim());
-      }
+      if (isTeacherCategoryDevice(d)) continue;
+      const norm = normalizeEnrollmentStatus(d.enrollmentStatus);
+      if (norm) set.add(norm);
     }
     if (set.size === 0) {
-      return ['재학', '전출', '자퇴'];
+      return ['O', 'X'];
     }
-    return Array.from(set);
+    const order = (v: string) => (v === 'O' ? 0 : v === 'X' ? 1 : 2);
+    return Array.from(set).sort((a, b) => order(a) - order(b) || a.localeCompare(b, 'ko'));
   }, [devices]);
 
   const studentSpareCount = useMemo(
@@ -422,7 +393,10 @@ export function DevicesView({
           return false;
         if (typeFilter !== 'ALL' && displayType !== typeFilter)
           return false;
-        if (enrollFilter !== 'ALL' && d.enrollmentStatus !== enrollFilter)
+        const normalizedEnroll = isTeacherCategoryDevice(d)
+          ? ''
+          : normalizeEnrollmentStatus(d.enrollmentStatus);
+        if (enrollFilter !== 'ALL' && normalizedEnroll !== enrollFilter)
           return false;
         if (!q) return true;
 
@@ -447,7 +421,7 @@ export function DevicesView({
           displayStudentId.includes(q) ||
           matchKoreanName(d.studentName || '', trimmedQuery) ||
           (d.email || '').toLowerCase().includes(q) ||
-          (d.enrollmentStatus || '').toLowerCase().includes(q) ||
+          normalizedEnroll.toLowerCase().includes(q) ||
           matchIpQuery(d.ip, trimmedQuery) ||
           (d.department || '').toLowerCase().includes(q) ||
           (d.note || '').toLowerCase().includes(q) ||
@@ -1329,6 +1303,34 @@ export function DevicesView({
         </div>
       </div>
 
+      {/* 시트 원본에 특수문자(○, ◯, ●, Ｏ 등) 재학여부가 감지된 경우 최고관리자 전용 1클릭 일괄 정리 바 */}
+      {isAdminMaster && nonStandardEnrollmentCount > 0 && onNormalizeSheetEnrollments && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-900 print:hidden">
+          <span>
+            Google Sheets 원본의 <strong>재학여부</strong>에 특수문자(<code className="font-mono">○</code> 등) 또는 비표준 값이{' '}
+            <strong className="font-mono">{nonStandardEnrollmentCount}건</strong> 감지되었습니다. 화면에는 영문{' '}
+            <strong className="font-mono">O / X</strong>로 자동 표시되며, 아래 버튼으로 시트 원본도 일괄 정리할 수 있습니다.
+          </span>
+          <button
+            type="button"
+            disabled={normalizingEnrollments}
+            onClick={async () => {
+              setNormalizingEnrollments(true);
+              try {
+                await onNormalizeSheetEnrollments();
+              } finally {
+                setNormalizingEnrollments(false);
+              }
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-amber-700 px-3 text-[11px] font-semibold text-white hover:bg-amber-800 disabled:opacity-50 whitespace-nowrap"
+          >
+            {normalizingEnrollments
+              ? '시트 일괄 변환 중...'
+              : `재학여부 O/X 시트 일괄 변환 (${nonStandardEnrollmentCount}건)`}
+          </button>
+        </div>
+      )}
+
       {/* Standardized 10-Column Table (Matches CSV/Excel Header Order + Manage Actions) */}
       {(() => {
         const renderSortIcon = (key: SortKey) => {
@@ -1442,7 +1444,10 @@ export function DevicesView({
           const isTeacherRow = isTeacherAssignedDevice(d);
           const isTeacherSpareRow = isTeacherSpareDevice(d);
           const isTeacherAnyRow = isTeacherRow || isTeacherSpareRow;
-          const enrollRank = getEnrollmentRank(d.enrollmentStatus);
+          const displayEnroll = isTeacherAnyRow
+            ? ''
+            : normalizeEnrollmentStatus(d.enrollmentStatus);
+          const enrollRank = getEnrollmentRank(displayEnroll);
           const isEnrolledActive = !isTeacherAnyRow && enrollRank === 1;
           const inactiveStudent = !isTeacherAnyRow && enrollRank === 0;
           const displaySid = isTeacherAnyRow
@@ -1551,21 +1556,19 @@ export function DevicesView({
                 {d.serial || '-'}
               </td>
 
-              {/* 7. 재학여부 (교원 기기는 빈 값 '-' 표시) */}
+              {/* 7. 재학여부 (정규화된 영문 'O'/'X' 표시, 교원 기기는 '-' 표시) */}
               <td className="px-1.5 py-2 text-left align-middle whitespace-nowrap">
-                {!isTeacherAnyRow && d.enrollmentStatus ? (
+                {!isTeacherAnyRow && displayEnroll ? (
                   <span
-                    className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${
+                    className={`inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap ${
                       isEnrolledActive
                         ? 'bg-emerald-50 text-emerald-700'
-                        : d.enrollmentStatus === '전출'
-                        ? 'bg-amber-100 text-amber-900'
                         : inactiveStudent
                         ? 'bg-red-100 text-red-700'
                         : 'bg-slate-100 text-slate-700'
                     }`}
                   >
-                    {d.enrollmentStatus}
+                    {displayEnroll}
                   </span>
                 ) : (
                   <span className="text-xs text-slate-400">-</span>

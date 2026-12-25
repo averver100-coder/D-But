@@ -39,6 +39,7 @@ import {
   isTeacherSpareDevice,
   normalizeDeviceLocation,
   normalizeDeviceStatus,
+  normalizeEnrollmentStatus,
 } from '../utils/deviceStatusLocation';
 
 interface IpEditModalProps {
@@ -120,22 +121,7 @@ function deriveComponentsFromModel(
 }
 
 function normalizeEnrollmentToOX(raw: string | undefined | null): 'O' | 'X' {
-  const trimmed = String(raw ?? '').trim();
-  const upper = trimmed.toUpperCase();
-  if (
-    upper === 'X' ||
-    upper === 'N' ||
-    upper === 'FALSE' ||
-    trimmed.includes('비재학') ||
-    trimmed.includes('전출') ||
-    trimmed.includes('자퇴') ||
-    trimmed.includes('휴학') ||
-    trimmed.includes('졸업') ||
-    trimmed.includes('미배정')
-  ) {
-    return 'X';
-  }
-  return 'O';
+  return normalizeEnrollmentStatus(raw, { defaultValue: 'O', strictOX: true }) as 'O' | 'X';
 }
 
 function getModelDisplayLabel(model: DeviceModelRecord): string {
@@ -896,7 +882,9 @@ export function IpEditModal({
           studentId: isClassroomCreate ? cleanSid : '',
           studentName: keepName ? studentName.trim() : '',
           email: keepEmailAndDept ? email.trim() : '',
-          enrollmentStatus: isClassroomCreate ? enrollmentStatus.trim() : '',
+          enrollmentStatus: isClassroomCreate
+            ? normalizeEnrollmentToOX(enrollmentStatus)
+            : '',
           ip: ip.trim(),
           status: finalStatus,
           components: selectedModel
@@ -946,7 +934,9 @@ export function IpEditModal({
         studentId: isTeacherCategory ? '' : studentId.trim(),
         studentName: finalEditLocation === '교원 예비' ? '' : studentName.trim(),
         email: email.trim(),
-        enrollmentStatus: isTeacherCategory ? '' : enrollmentStatus.trim(),
+        enrollmentStatus: isTeacherCategory
+          ? ''
+          : normalizeEnrollmentToOX(enrollmentStatus),
         department: department.trim(),
         note: finalNote,
       });

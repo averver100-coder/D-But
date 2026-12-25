@@ -18,6 +18,7 @@ import {
   getDeviceLocationLabel,
   normalizeDeviceLocation,
   normalizeDeviceStatus,
+  normalizeEnrollmentStatus,
 } from './deviceStatusLocation';
 
 export const STANDARD_CSV_HEADERS = [
@@ -729,16 +730,20 @@ export function buildCsvDiff(
     const ip = hasCol('ip') ? rawIp : isUnassignedRow ? '' : prev?.ip || '';
     const serial = hasCol('serial') ? rawSerial : isUnassignedRow ? '' : prev?.serial || '';
 
-    // 재학여부: 교원/교원예비는 빈 값, 학생예비는 입력값 그대로, 학생/전입생은 기존 규칙 유지
+    // 재학여부: 영문 대문자 'O'/'X' 자동 정규화 (교원/교원예비는 빈 값, 전입생 미배정 빈 값은 'O' 기본)
     const enrollmentStatus = isTeacherLocation
       ? ''
       : isStudentSpare
       ? hasCol('enrollmentStatus')
-        ? rawEnroll
+        ? normalizeEnrollmentStatus(rawEnroll)
         : ''
       : hasCol('enrollmentStatus')
-      ? rawEnroll || (isUnassignedRow ? '재학' : '')
-      : prev?.enrollmentStatus || (isUnassignedRow ? '재학' : '');
+      ? normalizeEnrollmentStatus(rawEnroll, {
+          defaultValue: isUnassignedRow ? 'O' : '',
+        })
+      : normalizeEnrollmentStatus(prev?.enrollmentStatus, {
+          defaultValue: isUnassignedRow ? 'O' : '',
+        });
 
     const status: DeviceStatus = rawStatus
       ? normalizeDeviceStatus(rawStatus, {
@@ -815,6 +820,14 @@ export function buildCsvDiff(
           }
           continue;
         }
+        if (key === 'enrollmentStatus') {
+          const beforeNorm = normalizeEnrollmentStatus(existing.enrollmentStatus);
+          const afterNorm = normalizeEnrollmentStatus(incoming.enrollmentStatus);
+          if (beforeNorm !== afterNorm) {
+            changedFields.push({ field: label, before: beforeNorm, after: afterNorm });
+          }
+          continue;
+        }
         const beforeStr = existing[key] == null ? '' : String(existing[key]);
         const afterStr = incoming[key] == null ? '' : String(incoming[key]);
         if (beforeStr !== afterStr) {
@@ -853,11 +866,11 @@ export function buildCsvDiff(
 }
 
 export const SAMPLE_CSV_TEMPLATE = `${STANDARD_CSV_HEADER_LINE}
-20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
-20102,이민서,20102@senedu.kr,10.248.170.22,DB-201-02,SMG-2025-20102,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
+20101,김서준,20101@senedu.kr,10.248.170.21,DB-201-01,SMG-2025-20101,O,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
+20102,이민서,20102@senedu.kr,10.248.170.22,DB-201-02,SMG-2025-20102,O,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,
 ,홍길동,teacher@sen.go.kr,10.248.175.11,DB-T-001,SMG-2025-T001,,Galaxy Tab S9 FE,교원 배정,정보컴퓨터과,교원 지급
 ,,,10.248.175.99,DB-T-SP01,SMG-2025-TSP01,,Galaxy Tab S9 FE,교원 예비,교무실,교원 예비 보관
-20621,박전입,,,,,○,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,전입생 (기기 미배정)`;
+20621,박전입,,,,,O,Galaxy Tab S9 FE,교실 (학생 배정),스마트소프트웨어과,전입생 (기기 미배정)`;
 
 function escapeCsvCell(value: string | number | null | undefined): string {
   const str = value == null ? '' : String(value);
@@ -898,7 +911,7 @@ export function buildDevicesCsvContent(
       d.ip || '',
       exportDeviceId,
       d.serial || '',
-      d.enrollmentStatus || '',
+      normalizeEnrollmentStatus(d.enrollmentStatus),
       safeType,
       getDeviceLocationLabel(normalizeDeviceLocation(d.location)),
       d.department || '',

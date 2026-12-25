@@ -23,6 +23,7 @@ import {
 } from '../types';
 import { formatShortDate } from '../utils/classAggregator';
 import { downloadDevicesCsv } from '../utils/csvDiff';
+import { normalizeEnrollmentStatus } from '../utils/deviceStatusLocation';
 import { downloadDevicesExcel } from '../utils/excelExport';
 import { getDisplayDeviceId } from '../utils/gradeClassSort';
 import {
@@ -383,12 +384,8 @@ export function ClassDetailView({
               const isUnassigned = device.status === '미배정';
               const isFaulty = device.status !== '정상' && !isUnassigned;
               const handedOut = device.components.handedOut !== false;
-              const enrollNormalized = (device.enrollmentStatus || '').trim().toUpperCase();
-              const isEnrolledActive =
-                device.enrollmentStatus === '재학' ||
-                enrollNormalized === 'O' ||
-                device.enrollmentStatus?.trim() === '○' ||
-                device.enrollmentStatus?.trim() === '◯';
+              const enrollNormalized = normalizeEnrollmentStatus(device.enrollmentStatus);
+              const isEnrolledActive = enrollNormalized === 'O';
 
               return (
                 <div
@@ -416,7 +413,7 @@ export function ClassDetailView({
                         <span className="text-base font-bold text-slate-900">
                           {device.studentName || '미배정'}
                         </span>
-                        {device.enrollmentStatus && (
+                        {enrollNormalized && (
                           <span
                             className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
                               isEnrolledActive
@@ -424,7 +421,7 @@ export function ClassDetailView({
                                 : 'bg-red-100 text-red-700'
                             }`}
                           >
-                            {device.enrollmentStatus}
+                            {enrollNormalized}
                           </span>
                         )}
                         {isUnassigned && (

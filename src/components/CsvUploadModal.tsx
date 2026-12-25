@@ -18,6 +18,7 @@ import { isUnassignedDeviceId } from '../utils/gradeClassSort';
 import {
   getDeviceLocationLabel,
   normalizeDeviceLocation,
+  normalizeEnrollmentStatus,
 } from '../utils/deviceStatusLocation';
 
 interface CsvUploadModalProps {
@@ -465,8 +466,10 @@ export function CsvUploadModal({
                               <td className="px-2.5 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap tabular-nums">
                                 {d.purchaseYear ?? <span className="text-slate-400">-</span>}
                               </td>
-                              <td className="px-2.5 py-2 font-semibold text-slate-800 whitespace-nowrap">
-                                {d.enrollmentStatus || <span className="text-slate-400">-</span>}
+                              <td className="px-2.5 py-2 font-mono font-semibold text-slate-800 whitespace-nowrap">
+                                {normalizeEnrollmentStatus(d.enrollmentStatus) || (
+                                  <span className="text-slate-400">-</span>
+                                )}
                               </td>
                               <td className="px-2.5 py-2 font-medium text-slate-800 whitespace-nowrap">
                                 {d.deviceType || <span className="text-slate-400">-</span>}

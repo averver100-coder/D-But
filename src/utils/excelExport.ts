@@ -5,6 +5,7 @@ import {
   getDisplayStudentId,
   isUnassignedDeviceId,
 } from './gradeClassSort';
+import { normalizeEnrollmentStatus } from './deviceStatusLocation';
 
 const EXCEL_HEADERS = [
   '학번',
@@ -76,7 +77,7 @@ export function downloadDevicesExcel(
         String(d.ip || ''),
         exportDeviceId,
         String(d.serial || ''),
-        String(d.enrollmentStatus || ''),
+        normalizeEnrollmentStatus(d.enrollmentStatus),
         getDeviceModelText(d),
         String(d.department || ''),
         String(d.note || ''),
