@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Database,
   Download,
   Edit3,
   Eye,
@@ -220,6 +221,7 @@ interface DevicesViewProps {
   onOpenSwapModal: (device: DeviceRecord) => void;
   onOpenCsvModal: () => void;
   onOpenPromotionModal: () => void;
+  onOpenMasterDbModal: () => void;
   nonStandardEnrollmentCount?: number;
   onNormalizeSheetEnrollments?: () => Promise<void>;
   onNotify?: (type: 'success' | 'error', text: string) => void;
@@ -243,6 +245,7 @@ export function DevicesView({
   onOpenSwapModal,
   onOpenCsvModal,
   onOpenPromotionModal,
+  onOpenMasterDbModal,
   nonStandardEnrollmentCount = 0,
   onNormalizeSheetEnrollments,
   onNotify,
@@ -712,6 +715,15 @@ export function DevicesView({
               >
                 <Upload className="h-3.5 w-3.5" />
                 CSV 안전 일괄 업로드 (Diff)
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenMasterDbModal}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <Database className="h-3.5 w-3.5" />
+                마스터 DB 동기화
               </button>
             </>
           )}

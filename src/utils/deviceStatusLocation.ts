@@ -214,6 +214,7 @@ export function normalizeEnrollmentStatus(
     compact.includes('미재학') ||
     compact.includes('전출') ||
     compact.includes('자퇴') ||
+    compact.includes('퇴학') ||
     compact.includes('휴학') ||
     compact.includes('졸업') ||
     compact.includes('제적')

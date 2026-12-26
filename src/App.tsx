@@ -76,6 +76,7 @@ import { DeviceDetailModal } from './components/DeviceDetailModal';
 import { StudentRosterModal } from './components/StudentRosterModal';
 import { CsvUploadModal } from './components/CsvUploadModal';
 import { PromotionModal } from './components/PromotionModal';
+import { MasterDbSyncModal } from './components/MasterDbSyncModal';
 import { AdminPanelView } from './components/AdminPanelView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ScrollToTopButton } from './components/ScrollToTopButton';
@@ -175,6 +176,7 @@ export default function App() {
   const [swapTarget, setSwapTarget] = useState<DeviceRecord | null>(null);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [promotionModalOpen, setPromotionModalOpen] = useState(false);
+  const [masterDbModalOpen, setMasterDbModalOpen] = useState(false);
   const [studentRosterOpen, setStudentRosterOpen] = useState(false);
 
   const [inspectClassKey, setInspectClassKey] = useState<string | null>(null);
@@ -576,6 +578,14 @@ export default function App() {
       return;
     }
     setPromotionModalOpen(true);
+  }, [session, showToast]);
+
+  const handleOpenMasterDbModalGuarded = useCallback(() => {
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', '마스터 DB 동기화는 최고관리자만 가능합니다.');
+      return;
+    }
+    setMasterDbModalOpen(true);
   }, [session, showToast]);
 
   // Copy device IP (+ email if present) + common Wi-Fi ID/PW
@@ -1400,6 +1410,92 @@ export default function App() {
     }
   };
 
+  const handleApplyMasterDbSync = async (params: {
+    added: DeviceRecord[];
+    modified: DeviceRecord[];
+    onProgress?: (current: number, total: number) => void;
+  }) => {
+    if (!session || !canUploadCsv(session.role)) {
+      showToast('error', '마스터 DB 동기화는 최고관리자만 가능합니다.');
+      throw new Error('최고관리자 권한이 필요합니다.');
+    }
+
+    const total = params.modified.length + params.added.length;
+    if (total === 0) return;
+
+    let completed = 0;
+    let updatedCount = 0;
+    let addedCount = 0;
+    let latestSnap: AppDataSnapshot | null = null;
+
+    try {
+      // 1) [변경 있음] 기존 기기는 디벗On 자체 GAS의 updateDeviceNetwork로
+      //    이름·학과·재학여부(O/X)만 부분 업데이트 (IP·관리번호·시리얼·기기종류·구성품·비고 절대 보존)
+      for (const mod of params.modified) {
+        const existing = data?.devices.find((d) => d.deviceId === mod.deviceId);
+        const preservedIp = existing ? existing.ip : mod.ip;
+        latestSnap = await gasApi.updateDeviceNetwork(session, {
+          deviceId: mod.deviceId,
+          ip: preservedIp,
+          studentName: mod.studentName,
+          department: mod.department ?? '',
+          enrollmentStatus: normalizeEnrollmentStatus(mod.enrollmentStatus, {
+            defaultValue: 'O',
+          }),
+        });
+        setData(latestSnap);
+        updatedCount += 1;
+        completed += 1;
+        params.onProgress?.(completed, total);
+      }
+
+      // 2) [신규 전입생] 디벗On 자체 GAS의 createDevice로 기기 미배정 학생 등록
+      for (const add of params.added) {
+        latestSnap = await gasApi.createDevice(session, {
+          deviceId: add.deviceId,
+          serial: '',
+          purchaseYear: null,
+          deviceType: '',
+          location: '교실',
+          grade: add.grade,
+          classNum: add.classNum,
+          studentNo: add.studentNo,
+          studentId: add.studentId,
+          studentName: add.studentName,
+          email: '',
+          enrollmentStatus: 'O',
+          ip: '',
+          status: '미배정',
+          components: {
+            pen: true,
+            case: true,
+            charger: true,
+            handedOut: false,
+          },
+          department: add.department ?? '',
+          note: '',
+        });
+        setData(latestSnap);
+        addedCount += 1;
+        completed += 1;
+        params.onProgress?.(completed, total);
+      }
+
+      showToast(
+        'success',
+        `마스터 DB 동기화 완료: 정보 변경 ${updatedCount}건, 신규 전입생 ${addedCount}명 반영`
+      );
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '마스터 DB 동기화 반영 실패';
+      const detail =
+        completed > 0
+          ? `${completed}/${total}건 반영 후 중단되었습니다: ${reason}`
+          : reason;
+      showToast('error', detail);
+      throw new Error(detail);
+    }
+  };
+
   const nonStandardEnrollmentIds = useMemo(() => {
     if (!data) return [];
     return getRawNonStandardEnrollmentDeviceIds();
@@ -1929,6 +2025,7 @@ export default function App() {
                     onOpenSwapModal={handleOpenSwapModalGuarded}
                     onOpenCsvModal={handleOpenCsvModalGuarded}
                     onOpenPromotionModal={handleOpenPromotionModalGuarded}
+                    onOpenMasterDbModal={handleOpenMasterDbModalGuarded}
                     nonStandardEnrollmentCount={nonStandardEnrollmentIds.length}
                     onNormalizeSheetEnrollments={handleNormalizeSheetEnrollments}
                     onNotify={showToast}
@@ -2056,6 +2153,15 @@ export default function App() {
         />
       )}
 
+      {session && canUploadCsv(session.role) && (
+        <MasterDbSyncModal
+          open={masterDbModalOpen}
+          existingDevices={data?.devices ?? []}
+          onClose={() => setMasterDbModalOpen(false)}
+          onApplySync={handleApplyMasterDbSync}
+        />
+      )}
+
       {session && (
         <div className="charger-no-print">
           <ScrollToTopButton
@@ -2065,6 +2171,7 @@ export default function App() {
               Boolean(ipEditTarget) ||
               (canCreateOrDeleteDevice(session.role) && createDeviceOpen) ||
               promotionModalOpen ||
+              masterDbModalOpen ||
               csvModalOpen
             }
           />
