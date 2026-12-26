@@ -3,16 +3,11 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Database,
-  Eye,
-  EyeOff,
   Loader2,
+  Lock,
   RefreshCw,
-  Settings2,
   ShieldCheck,
-  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -21,13 +16,9 @@ import {
   buildMasterDbDiff,
   buildMasterDbNewTransferDevice,
   buildMasterDbSafeUpdateDevice,
-  clearMasterDbConfig,
   fetchMasterDbStudents,
   formatDeviceIdLabel,
-  loadMasterDbConfig,
   MasterDbStudent,
-  saveMasterDbConfig,
-  validateMasterDbUrl,
 } from '../utils/masterDbSync';
 
 interface MasterDbSyncModalProps {
@@ -47,12 +38,6 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
   onClose,
   onApplySync,
 }) => {
-  const [gasUrl, setGasUrl] = useState('');
-  const [secret, setSecret] = useState('');
-  const [showSecret, setShowSecret] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [hasSavedConfig, setHasSavedConfig] = useState(false);
-
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyProgress, setApplyProgress] = useState<{
@@ -70,70 +55,37 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
     () => new Set()
   );
 
-  const runFetch = useCallback(
-    async (targetUrl: string, targetSecret: string) => {
-      const urlErr = validateMasterDbUrl(targetUrl);
-      if (urlErr) {
-        setError(urlErr);
-        setSettingsOpen(true);
-        return;
-      }
-      if (!targetSecret.trim()) {
-        setError('마스터 DB 시크릿 토큰을 입력해 주세요.');
-        setSettingsOpen(true);
-        return;
-      }
-
-      setLoading(true);
-      setError('');
-      try {
-        const students = await fetchMasterDbStudents({
-          gasUrl: targetUrl.trim(),
-          secret: targetSecret.trim(),
-        });
-        const diff = buildMasterDbDiff(students, existingDevices);
-        setMasterStudents(students);
-        setFetchedAt(diff.fetchedAt);
-        setSelectedChangedKeys(new Set(diff.changed.map((item) => item.key)));
-        setSelectedTransferKeys(new Set(diff.newTransfers.map((item) => item.key)));
-        setSettingsOpen(false);
-      } catch (err) {
-        setMasterStudents(null);
-        setError(
-          err instanceof Error
-            ? err.message
-            : '마스터 DB 데이터를 불러오지 못했습니다.'
-        );
-        setSettingsOpen(true);
-      } finally {
-        setLoading(false);
-      }
-    },
-    [existingDevices]
-  );
+  const runFetch = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const students = await fetchMasterDbStudents();
+      const diff = buildMasterDbDiff(students, existingDevices);
+      setMasterStudents(students);
+      setFetchedAt(diff.fetchedAt);
+      setSelectedChangedKeys(new Set(diff.changed.map((item) => item.key)));
+      setSelectedTransferKeys(new Set(diff.newTransfers.map((item) => item.key)));
+    } catch (err) {
+      setMasterStudents(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : '마스터 DB 데이터를 불러오지 못했습니다.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [existingDevices]);
 
   useEffect(() => {
     if (!open) return;
-    const saved = loadMasterDbConfig();
-    setGasUrl(saved.gasUrl);
-    setSecret(saved.secret);
-    setShowSecret(false);
     setError('');
     setMasterStudents(null);
     setFetchedAt('');
     setSelectedChangedKeys(new Set());
     setSelectedTransferKeys(new Set());
-
-    const configured = Boolean(saved.gasUrl && saved.secret);
-    setHasSavedConfig(configured);
-
-    if (configured) {
-      setSettingsOpen(false);
-      void runFetch(saved.gasUrl, saved.secret);
-    } else {
-      setSettingsOpen(true);
-    }
-    // open 전환 시점에만 초기 로드 실행
+    void runFetch();
+    // open 전환 시점에만 자동 조회 실행
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -146,7 +98,7 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
     };
   }, [masterStudents, existingDevices, fetchedAt]);
 
-  // 기기 목록이 백그라운드 갱신되었을 때 유효하지 않은 키 제거
+  // 기기 목록이 갱신되었을 때 유효하지 않은 선택 키 정리
   useEffect(() => {
     if (!report) return;
     const validChanged = new Set(report.changed.map((c) => c.key));
@@ -172,33 +124,6 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
   }, [report]);
 
   if (!open) return null;
-
-  const handleSaveAndFetch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const urlErr = validateMasterDbUrl(gasUrl);
-    if (urlErr) {
-      setError(urlErr);
-      return;
-    }
-    if (!secret.trim()) {
-      setError('마스터 DB 시크릿 토큰을 입력해 주세요.');
-      return;
-    }
-    saveMasterDbConfig({ gasUrl: gasUrl.trim(), secret: secret.trim() });
-    setHasSavedConfig(true);
-    await runFetch(gasUrl.trim(), secret.trim());
-  };
-
-  const handleClearConfig = () => {
-    clearMasterDbConfig();
-    setGasUrl('');
-    setSecret('');
-    setHasSavedConfig(false);
-    setMasterStudents(null);
-    setFetchedAt('');
-    setError('');
-    setSettingsOpen(true);
-  };
 
   const changedList = report?.changed ?? [];
   const transferList = report?.newTransfers ?? [];
@@ -306,7 +231,7 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-600">
-              상일미디어_마스터DB 학생 명부와 학번 기준으로 비교합니다. 선택한 항목만 반영되며 기존 기기 관리 정보는 변경되지 않습니다.
+              상일미디어_마스터DB 학생 명부와 학번 기준으로 비교합니다. 선택한 항목만 디벗On DB에 안전하게 반영됩니다.
             </p>
           </div>
           <button
@@ -322,12 +247,12 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {/* Top control strip */}
+          {/* Top Security Connection Badge & Refresh Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
-                <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                읽기 전용 조회
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                <Lock className="h-3.5 w-3.5 text-emerald-600" />
+                서버 환경변수(Vercel)로 안전하게 연결됨
               </span>
               {report && (
                 <>
@@ -348,136 +273,20 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
                   )}
                 </>
               )}
-              {!report && !loading && !hasSavedConfig && (
-                <span className="text-amber-700">
-                  최초 사용 시 마스터 DB GAS URL과 시크릿 토큰을 입력해 주세요.
-                </span>
-              )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSettingsOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              >
-                <Settings2 className="h-3.5 w-3.5" />
-                연결 설정
-                {settingsOpen ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
-              </button>
-
-              {hasSavedConfig && (
-                <button
-                  type="button"
-                  onClick={() => void runFetch(gasUrl, secret)}
-                  disabled={loading || applying}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-                  />
-                  다시 조회
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Connection Settings Collapsible Section */}
-          {settingsOpen && (
-            <form
-              onSubmit={handleSaveAndFetch}
-              className="rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
+            <button
+              type="button"
+              onClick={() => void runFetch()}
+              disabled={loading || applying}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
             >
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-bold text-slate-900">
-                    마스터 DB 연결 설정
-                  </h3>
-                  <p className="mt-0.5 text-[11px] text-slate-500">
-                    URL과 시크릿 토큰은 현재 관리자 브라우저에만 저장되며,{' '}
-                    <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-700">
-                      GET ?action=students&amp;secret=...
-                    </code>{' '}
-                    읽기 전용으로만 호출합니다.
-                  </p>
-                </div>
-                {hasSavedConfig && (
-                  <button
-                    type="button"
-                    onClick={handleClearConfig}
-                    disabled={loading || applying}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    설정 초기화
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                <div className="sm:col-span-7">
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    마스터 DB GAS URL
-                  </label>
-                  <input
-                    type="url"
-                    value={gasUrl}
-                    onChange={(e) => setGasUrl(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/.../exec"
-                    className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-100"
-                    required
-                  />
-                </div>
-
-                <div className="sm:col-span-5">
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    시크릿 토큰
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showSecret ? 'text' : 'password'}
-                      value={secret}
-                      onChange={(e) => setSecret(e.target.value)}
-                      placeholder="마스터 DB 시크릿 토큰 입력"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white pr-9 pl-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-100"
-                      required
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSecret((prev) => !prev)}
-                      className="absolute inset-y-0 right-0 flex items-center px-2.5 text-slate-400 hover:text-slate-700"
-                      aria-label={showSecret ? '토큰 숨기기' : '토큰 보기'}
-                    >
-                      {showSecret ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-3 flex justify-end gap-2">
-                <button
-                  type="submit"
-                  disabled={loading || applying}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {loading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  설정 저장 및 비교 조회
-                </button>
-              </div>
-            </form>
-          )}
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              />
+              다시 조회
+            </button>
+          </div>
 
           {/* Safety Policy Notice */}
           <div className="flex items-start gap-2.5 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900">
@@ -492,11 +301,14 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
             </div>
           </div>
 
-          {/* Error Banner */}
+          {/* Error Banner (Unauthorized, Too Many Requests 10분 차단, Server Env 등) */}
           {error && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800">
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-              <div className="whitespace-pre-line">{error}</div>
+              <div className="space-y-1 whitespace-pre-line">
+                <p className="font-semibold text-rose-900">마스터 DB 조회 오류</p>
+                <p>{error}</p>
+              </div>
             </div>
           )}
 
@@ -505,7 +317,7 @@ export const MasterDbSyncModal: React.FC<MasterDbSyncModalProps> = ({
             <div className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 py-14 text-slate-600">
               <Loader2 className="h-7 w-7 animate-spin text-emerald-600" />
               <p className="text-sm font-semibold text-slate-800">
-                마스터 DB에서 학생 명부를 조회하고 있습니다...
+                보안 프록시를 통해 마스터 DB 학생 명부를 조회하고 있습니다...
               </p>
               <p className="text-xs text-slate-500">
                 기존 기기 데이터와 학번 기준으로 안전한 Diff를 계산합니다.

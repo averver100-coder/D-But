@@ -10,12 +10,8 @@ import {
   normalizeEnrollmentStatus,
 } from './deviceStatusLocation';
 
-const MASTER_DB_CONFIG_STORAGE_KEY = 'dibeot_master_db_sync_config_v1';
-
-export interface MasterDbConfig {
-  gasUrl: string;
-  secret: string;
-}
+const LEGACY_MASTER_DB_CONFIG_STORAGE_KEY = 'dibeot_master_db_sync_config_v1';
+const MASTER_DB_PROXY_PATH = '/api/master-db';
 
 export interface MasterDbStudent {
   studentId: string;
@@ -60,51 +56,51 @@ export interface MasterDbDiffReport {
   fetchedAt: string;
 }
 
-export function loadMasterDbConfig(): MasterDbConfig {
-  if (typeof window === 'undefined') return { gasUrl: '', secret: '' };
+function purgeLegacyMasterDbConfig(): void {
+  if (typeof window === 'undefined') return;
   try {
-    const raw = window.localStorage.getItem(MASTER_DB_CONFIG_STORAGE_KEY);
-    if (!raw) return { gasUrl: '', secret: '' };
-    const parsed = JSON.parse(raw) as Partial<MasterDbConfig>;
-    return {
-      gasUrl: String(parsed?.gasUrl ?? '').trim(),
-      secret: String(parsed?.secret ?? '').trim(),
-    };
+    window.localStorage.removeItem(LEGACY_MASTER_DB_CONFIG_STORAGE_KEY);
   } catch {
-    return { gasUrl: '', secret: '' };
+    // ignore storage access errors
   }
 }
 
-export function saveMasterDbConfig(config: MasterDbConfig): void {
-  if (typeof window === 'undefined') return;
-  const clean: MasterDbConfig = {
-    gasUrl: config.gasUrl.trim(),
-    secret: config.secret.trim(),
-  };
-  window.localStorage.setItem(MASTER_DB_CONFIG_STORAGE_KEY, JSON.stringify(clean));
-}
+function resolveMasterDbErrorMessage(
+  statusCode: number,
+  rawErrorText?: string
+): string {
+  const detail = String(rawErrorText ?? '').trim();
+  const lower = detail.toLowerCase();
 
-export function clearMasterDbConfig(): void {
-  if (typeof window === 'undefined') return;
-  window.localStorage.removeItem(MASTER_DB_CONFIG_STORAGE_KEY);
-}
-
-export function validateMasterDbUrl(rawUrl: string): string | null {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return '마스터 DB GAS URL을 입력해 주세요.';
-  try {
-    const parsed = new URL(trimmed);
-    const isHttps = parsed.protocol === 'https:';
-    const isLocalHttp =
-      parsed.protocol === 'http:' &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (!isHttps && !isLocalHttp) {
-      return '안전한 HTTPS URL(예: https://script.google.com/macros/s/.../exec)을 입력해 주세요.';
-    }
-    return null;
-  } catch {
-    return '올바른 URL 형식이 아닙니다.';
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    lower.includes('unauthorized') ||
+    detail.includes('인증 실패') ||
+    detail.includes('토큰')
+  ) {
+    return '마스터 DB 인증에 실패했습니다 (Unauthorized). Vercel 서버 환경변수(MASTER_DB_SECRET) 설정을 확인해 주세요.';
   }
+
+  if (
+    statusCode === 429 ||
+    lower.includes('too many requests') ||
+    lower.includes('rate limit') ||
+    detail.includes('10분') ||
+    detail.includes('차단')
+  ) {
+    return '요청이 너무 많아 일시적으로 차단되었습니다 (Too Many Requests). 보안을 위해 10분간 요청이 제한되오니 잠시 후 다시 시도해 주세요.';
+  }
+
+  if (statusCode === 404) {
+    return '마스터 DB 프록시(/api/master-db)를 찾을 수 없습니다. Vercel 배포 환경에서 실행 중인지 확인해 주세요.';
+  }
+
+  if (detail) return detail;
+  if (statusCode >= 500) {
+    return `마스터 DB 서버 프록시 오류 (HTTP ${statusCode}). Vercel 환경변수 설정을 확인해 주세요.`;
+  }
+  return `마스터 DB 조회 실패 (HTTP ${statusCode})`;
 }
 
 function normalizeObjKey(k: string): string {
@@ -354,64 +350,78 @@ function extractStudentsArray(payload: unknown): unknown[] {
 }
 
 /**
- * 마스터 DB GAS 웹 앱에서 학생 명부를 읽기 전용(GET ?action=students&secret=...)으로 조회
+ * Vercel 서버리스 프록시(/api/master-db)를 통해 마스터 DB 학생 명부를 읽기 전용으로 조회
+ * - 시크릿 토큰과 GAS URL은 Vercel 서버 환경변수에서만 주입됨
  */
-export async function fetchMasterDbStudents(
-  config: MasterDbConfig
-): Promise<MasterDbStudent[]> {
-  const urlErr = validateMasterDbUrl(config.gasUrl);
-  if (urlErr) throw new Error(urlErr);
-  const cleanSecret = config.secret.trim();
-  if (!cleanSecret) {
-    throw new Error('마스터 DB 시크릿 토큰을 입력해 주세요.');
-  }
-
-  const endpoint = new URL(config.gasUrl.trim());
-  endpoint.searchParams.set('action', 'students');
-  endpoint.searchParams.set('secret', cleanSecret);
+export async function fetchMasterDbStudents(): Promise<MasterDbStudent[]> {
+  purgeLegacyMasterDbConfig();
 
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 25_000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 28_000);
 
   let response: Response;
   try {
-    response = await fetch(endpoint.toString(), {
-      method: 'GET',
-      redirect: 'follow',
+    response = await fetch(MASTER_DB_PROXY_PATH, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'getStudents' }),
       signal: controller.signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('마스터 DB 응답 시간이 초과되었습니다(25초). 잠시 후 다시 시도해 주세요.');
+      throw new Error('마스터 DB 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.');
     }
     throw new Error(
-      '마스터 DB에 연결할 수 없습니다. GAS 웹 앱 URL과 배포 권한(모든 사용자 접근 허용)을 확인해 주세요.'
+      '마스터 DB 프록시(/api/master-db)에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.'
     );
   } finally {
     window.clearTimeout(timeoutId);
   }
 
-  if (!response.ok) {
-    throw new Error(`마스터 DB 서버 오류 (HTTP ${response.status})`);
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text.trim()) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      if (!response.ok) {
+        throw new Error(resolveMasterDbErrorMessage(response.status, text));
+      }
+      throw new Error(
+        '마스터 DB 응답이 JSON 형식이 아닙니다. 서버 프록시 및 GAS 배포 설정을 확인해 주세요.'
+      );
+    }
   }
 
-  const text = await response.text();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
+  const parsedObj =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  const rawErrMsg = parsedObj
+    ? String(parsedObj.error || parsedObj.message || '').trim()
+    : '';
+
+  if (!response.ok) {
+    throw new Error(resolveMasterDbErrorMessage(response.status, rawErrMsg));
+  }
+
+  if (parsedObj && (parsedObj.ok === false || parsedObj.success === false)) {
     throw new Error(
-      '마스터 DB 응답이 JSON 형식이 아닙니다. GAS 웹 앱 배포 URL 및 인증 설정을 확인해 주세요.'
+      resolveMasterDbErrorMessage(
+        Number(parsedObj.status || 200),
+        rawErrMsg || '마스터 DB 조회에 실패했습니다.'
+      )
     );
   }
 
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const obj = parsed as Record<string, unknown>;
-    if (obj.ok === false || obj.success === false) {
-      throw new Error(
-        String(obj.error || obj.message || '마스터 DB 인증 또는 조회에 실패했습니다.')
-      );
-    }
+  if (
+    rawErrMsg &&
+    extractStudentsArray(parsed).length === 0 &&
+    (/unauthorized|too\s*many\s*requests|rate\s*limit/i.test(rawErrMsg))
+  ) {
+    throw new Error(resolveMasterDbErrorMessage(200, rawErrMsg));
   }
 
   const rawList = extractStudentsArray(parsed);
